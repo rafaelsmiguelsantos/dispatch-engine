@@ -122,11 +122,28 @@ public sealed class H3PositionStoreTests
     {
         H3PositionStore store = CreateStore();
         store.Apply(Update(1, 1, Center));
-        store.SetReserved(new CourierId(1), reserved: true);
+        store.Reserve(new CourierId(1), _clock.GetUtcNow().AddMinutes(1));
         store.Apply(Update(1, 2, Offset(1, 0)));
         Assert.Empty(Candidates(store, Center));
 
-        store.SetReserved(new CourierId(1), reserved: false);
+        store.Release(new CourierId(1));
+        Assert.Equal([1], Candidates(store, Center));
+    }
+
+    [Fact]
+    public void Reservation_outlives_a_lost_signal_and_ends_on_time()
+    {
+        H3PositionStore store = CreateStore();
+        store.Apply(Update(1, 1, Center));
+        store.Reserve(new CourierId(1), _clock.GetUtcNow().AddSeconds(60));
+
+        _clock.Advance(TimeSpan.FromSeconds(40));
+        Assert.Equal(1, store.RemoveExpired());
+        store.Apply(Update(1, 2, Center));
+        Assert.Empty(Candidates(store, Center));
+
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        store.RemoveExpired();
         Assert.Equal([1], Candidates(store, Center));
     }
 

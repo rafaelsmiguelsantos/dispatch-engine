@@ -9,21 +9,25 @@ public enum AddOrderResult
     Full,
 }
 
-/// <summary>Orders without a courier, in arrival order. Thread-safe and bounded.</summary>
+/// <summary>
+/// Orders nobody has accepted yet, in arrival order. An order on hold (offered to someone) keeps its
+/// place but stays out of the rounds. Thread-safe and bounded.
+/// </summary>
 public sealed class PendingOrders
 {
     private readonly Lock _gate = new();
     private readonly Order[] _orders;
-    private readonly HashSet<OrderId> _ids;
+    private readonly Dictionary<OrderId, DateTimeOffset> _heldUntil;
     private int _count;
 
     public PendingOrders(int capacity)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _orders = new Order[capacity];
-        _ids = new HashSet<OrderId>(capacity);
+        _heldUntil = new Dictionary<OrderId, DateTimeOffset>(capacity);
     }
 
+    /// <summary>Includes the orders on hold.</summary>
     public int Count
     {
         get
@@ -35,7 +39,7 @@ public sealed class PendingOrders
         }
     }
 
-    public AddOrderResult TryAdd(in Order order)
+    public AddOrderResult TryAdd(in Order order, DateTimeOffset heldUntil = default)
     {
         if (!order.Store.IsValid)
         {
@@ -44,7 +48,7 @@ public sealed class PendingOrders
 
         lock (_gate)
         {
-            if (_ids.Contains(order.Id))
+            if (_heldUntil.ContainsKey(order.Id))
             {
                 return AddOrderResult.Duplicate;
             }
@@ -54,18 +58,22 @@ public sealed class PendingOrders
                 return AddOrderResult.Full;
             }
 
-            _ids.Add(order.Id);
+            _heldUntil.Add(order.Id, heldUntil);
             _orders[_count++] = order;
             return AddOrderResult.Added;
         }
     }
 
     /// <summary>
-    /// Copies the orders ready by <paramref name="readyBy"/>, in arrival order, until the
-    /// destination is full. The others stay on hold. Returns how many were copied.
+    /// Copies the orders ready by <paramref name="readyBy"/> and not on hold, in arrival order,
+    /// until the destination is full. Returns how many were copied.
     /// </summary>
     public int CopyDue(
-        DateTimeOffset readyBy, Span<OrderId> ids, Span<GeoPoint> stores, Span<DateTimeOffset> foodReadyAt)
+        DateTimeOffset now,
+        DateTimeOffset readyBy,
+        Span<OrderId> ids,
+        Span<GeoPoint> stores,
+        Span<DateTimeOffset> foodReadyAt)
     {
         lock (_gate)
         {
@@ -73,7 +81,7 @@ public sealed class PendingOrders
             for (int i = 0; i < _count && copied < ids.Length; i++)
             {
                 ref readonly Order order = ref _orders[i];
-                if (order.FoodReadyAt <= readyBy)
+                if (order.FoodReadyAt <= readyBy && _heldUntil[order.Id] <= now)
                 {
                     ids[copied] = order.Id;
                     stores[copied] = order.Store;
@@ -86,26 +94,38 @@ public sealed class PendingOrders
         }
     }
 
-    public void Remove(ReadOnlySpan<RoundDecision> decided)
+    /// <summary>Keeps an order out of the rounds until the given time. Ignored if unknown.</summary>
+    public void Hold(OrderId id, DateTimeOffset until)
     {
         lock (_gate)
         {
-            foreach (RoundDecision decision in decided)
+            if (_heldUntil.ContainsKey(id))
             {
-                _ids.Remove(decision.Order);
+                _heldUntil[id] = until;
+            }
+        }
+    }
+
+    /// <summary>Brings an order back to the rounds, in its original place. Ignored if unknown.</summary>
+    public void Release(OrderId id) => Hold(id, default);
+
+    public void Remove(OrderId id)
+    {
+        lock (_gate)
+        {
+            if (!_heldUntil.Remove(id))
+            {
+                return;
             }
 
-            // One pass that closes the gaps and keeps arrival order.
-            int kept = 0;
-            for (int i = 0; i < _count; i++)
+            int index = 0;
+            while (_orders[index].Id != id)
             {
-                if (_ids.Contains(_orders[i].Id))
-                {
-                    _orders[kept++] = _orders[i];
-                }
+                index++;
             }
 
-            _count = kept;
+            _count--;
+            Array.Copy(_orders, index + 1, _orders, index, _count - index);
         }
     }
 }

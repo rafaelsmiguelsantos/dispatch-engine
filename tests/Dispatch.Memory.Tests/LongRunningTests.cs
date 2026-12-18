@@ -3,6 +3,7 @@ using Dispatch.Adapters.InMemory;
 using Dispatch.Adapters.TravelTime;
 using Dispatch.Application;
 using Dispatch.Domain;
+using Dispatch.Tests.Shared;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -22,40 +23,71 @@ public sealed class LongRunningTests
 
         var positions = new H3PositionStore(_clock, new PositionStoreOptions { Capacity = 500 });
         var orders = new PendingOrders(capacity: 100);
+        var store = new InMemoryOfferStore(new OfferStoreLimits { MaxClosedOffers = 100 });
+        var intake = new OrderIntake(orders, store);
+        var blocked = new BlockedPairs(_clock, TimeSpan.FromMinutes(2), capacity: 100);
+        var offers = new OfferService(store, orders, positions, blocked, _clock, new OfferOptions());
         var round = new DispatchRound(
             new StraightLineTravelTimeProvider(), _clock, ArrayPool<int>.Shared, ArrayPool<long>.Shared);
-        var scheduler = new RoundScheduler(orders, positions, round, new IgnoringListener(), _clock, new RoundOptions());
+        var listener = new RecordingListener();
+        var scheduler = new RoundScheduler(orders, positions, round, blocked, offers, listener, _clock, new RoundOptions());
+        CancellationToken token = TestContext.Current.CancellationToken;
         var random = new Random(42);
         GeoPoint[] stores = [.. Enumerable.Range(0, 50).Select(_ => RandomPoint(random))];
         long nextId = 0;
+        int[] answers = new int[3]; // delivered, declined, ignored
 
-        int decided = await RunAsync(WarmUpRounds);
+        await RunAsync(WarmUpRounds);
         long before = GC.GetTotalMemory(forceFullCollection: true);
-        decided += await RunAsync(MeasuredRounds);
+        await RunAsync(MeasuredRounds);
         long growth = GC.GetTotalMemory(forceFullCollection: true) - before;
 
         // New couriers every round prove that people come and go, not just that nothing happens.
-        Assert.True(decided > WarmUpRounds, $"only {decided} orders decided");
+        Assert.True(answers.Min() > WarmUpRounds / 10, $"answers: {string.Join(", ", answers)}");
+        Assert.Empty(listener.Failures);
         Assert.True(growth < MarginBytes, $"grew {growth:N0} bytes");
         GC.KeepAlive(scheduler);
 
-        async Task<int> RunAsync(int rounds)
+        async Task RunAsync(int rounds)
         {
-            int total = 0;
             for (int i = 0; i < rounds; i++)
             {
                 for (int n = 0; n < 3; n++)
                 {
                     nextId++;
                     positions.Apply(new PositionUpdate(new CourierId(nextId), nextId, 1, RandomPoint(random), _clock.GetUtcNow()));
-                    orders.TryAdd(new Order(new OrderId(nextId), stores[random.Next(stores.Length)], _clock.GetUtcNow()));
+                    await intake.PlaceAsync(
+                        new Order(new OrderId(nextId), stores[random.Next(stores.Length)], _clock.GetUtcNow()), token);
                 }
 
-                total += await scheduler.RunRoundAsync(TestContext.Current.CancellationToken);
+                await scheduler.RunRoundAsync(token);
+                await AnswerAsync();
+                answers[2] += await offers.ExpireAsync(token);
                 _clock.Advance(TimeSpan.FromSeconds(1));
             }
+        }
 
-            return total;
+        // Plays the couriers: the outbox tells who got an offer.
+        async Task AnswerAsync()
+        {
+            IReadOnlyList<DispatchEvent> events = await store.ReadUnpublishedAsync(1000, token);
+            foreach (Offer offer in events.Select(item => item.Offer).Where(offer => offer.Status == OfferStatus.Pending))
+            {
+                int answer = random.Next(10);
+                if (answer < 7)
+                {
+                    await offers.AcceptAsync(offer.Id, offer.Courier, offer.Version, token);
+                    await offers.CompleteAsync(offer.Id, offer.Courier, token);
+                    answers[0]++;
+                }
+                else if (answer < 9)
+                {
+                    await offers.DeclineAsync(offer.Id, offer.Courier, offer.Version, token);
+                    answers[1]++;
+                }
+            }
+
+            await store.MarkPublishedAsync(events, _clock.GetUtcNow(), token);
         }
     }
 
@@ -128,15 +160,6 @@ public sealed class LongRunningTests
     private static GeoPoint RandomPoint(Random random) =>
         new(-23.55 + ((random.NextDouble() - 0.5) * 0.1), -46.63 + ((random.NextDouble() - 0.5) * 0.1));
 
-    private sealed class IgnoringListener : IRoundListener
-    {
-        public ValueTask RoundDecidedAsync(
-            ReadOnlyMemory<RoundDecision> decisions, AssignmentSummary summary, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
-
-        public void RoundFailed(Exception exception) => throw new InvalidOperationException("Unexpected failure.", exception);
-    }
-
     /// <summary>Observes the queue from the consumer side, at every single update.</summary>
     private sealed class ObservingStore : IPositionStore
     {
@@ -161,7 +184,11 @@ public sealed class LongRunningTests
 
         public int CopyCandidates(ReadOnlySpan<GeoPoint> stores, Span<CourierId> couriers, Span<GeoPoint> positions) => 0;
 
-        public void SetReserved(CourierId courier, bool reserved)
+        public void Reserve(CourierId courier, DateTimeOffset until)
+        {
+        }
+
+        public void Release(CourierId courier)
         {
         }
     }

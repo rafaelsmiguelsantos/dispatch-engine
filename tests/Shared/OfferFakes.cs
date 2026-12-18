@@ -1,0 +1,61 @@
+using System.Collections.Concurrent;
+using Dispatch.Application;
+using Dispatch.Domain;
+
+namespace Dispatch.Tests.Shared;
+
+internal sealed class RecordingListener : IRoundListener
+{
+    public ConcurrentQueue<Exception> Failures { get; } = new();
+
+    public int Offered { get; private set; }
+
+    public void RoundDecided(in AssignmentSummary summary, int offered) => Offered += offered;
+
+    public void RoundFailed(Exception exception) => Failures.Enqueue(exception);
+}
+
+/// <summary>Breaks a real store on demand, before or after the operation takes effect.</summary>
+internal sealed class FlakyStore(IOfferStore inner) : IOfferStore
+{
+    /// <summary>The next call fails and nothing is saved.</summary>
+    public bool FailBefore { get; set; }
+
+    /// <summary>The next call saves and then fails, like a connection lost while the answer travels.</summary>
+    public bool FailAfter { get; set; }
+
+    public ValueTask<bool> AddOrderAsync(Order order, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.AddOrderAsync(order, cancellationToken));
+
+    public ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken) =>
+        RunAsync(() => inner.LoadActiveAsync(cancellationToken));
+
+    public ValueTask<IReadOnlySet<OfferId>> CreateAsync(
+        ReadOnlyMemory<Offer> offers, DateTimeOffset now, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.CreateAsync(offers, now, cancellationToken));
+
+    public ValueTask<OfferResult> ChangeAsync(
+        OfferId id, Func<Offer, OfferResult> change, DateTimeOffset now, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.ChangeAsync(id, change, now, cancellationToken));
+
+    public ValueTask<IReadOnlyList<Offer>> ExpireAsync(DateTimeOffset now, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.ExpireAsync(now, cancellationToken));
+
+    private async ValueTask<T> RunAsync<T>(Func<ValueTask<T>> operation)
+    {
+        if (FailBefore)
+        {
+            FailBefore = false;
+            throw new InvalidOperationException("Store unavailable.");
+        }
+
+        T result = await operation();
+        if (FailAfter)
+        {
+            FailAfter = false;
+            throw new InvalidOperationException("Answer lost.");
+        }
+
+        return result;
+    }
+}

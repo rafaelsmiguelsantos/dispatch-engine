@@ -53,6 +53,11 @@ public sealed class DispatchRound(
                     .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
 
+                foreach (int cell in request.BlockedCells.Span)
+                {
+                    ints[cell] = CostMatrix.Infeasible; // travel times come first in the buffer
+                }
+
                 return Decide(policy, request.FoodReadyAt.Span, now, couriers, _maxTravelSeconds, courierByOrder.Span, ints, longs);
             }
             finally

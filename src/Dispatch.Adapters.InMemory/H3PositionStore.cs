@@ -29,6 +29,9 @@ public sealed class H3PositionStore : IPositionStore
     private readonly Dictionary<ulong, int> _firstSlotByCell;
     private readonly Dictionary<GeoPoint, ulong[]> _diskByStore = [];
 
+    // By courier, not by slot: the reservation must survive when the position expires.
+    private readonly Dictionary<CourierId, DateTimeOffset> _reservedUntil = [];
+
     // Slots 0.._count-1 are in use. Removal moves the last slot into the hole, so scans stay dense.
     private readonly CourierId[] _courier;
     private readonly long[] _session;
@@ -38,7 +41,6 @@ public sealed class H3PositionStore : IPositionStore
     private readonly ulong[] _cell;
     private readonly int[] _next;
     private readonly int[] _previous;
-    private readonly bool[] _reserved;
     private readonly int[] _lastQuery;
     private int _count;
     private int _query;
@@ -59,7 +61,6 @@ public sealed class H3PositionStore : IPositionStore
         _cell = new ulong[capacity];
         _next = new int[capacity];
         _previous = new int[capacity];
-        _reserved = new bool[capacity];
         _lastQuery = new int[capacity];
     }
 
@@ -125,7 +126,6 @@ public sealed class H3PositionStore : IPositionStore
                 slot = _count++;
                 _slotByCourier.Add(update.Courier, slot);
                 _courier[slot] = update.Courier;
-                _reserved[slot] = false;
                 _lastQuery[slot] = 0;
                 Link(slot, cell);
             }
@@ -140,7 +140,8 @@ public sealed class H3PositionStore : IPositionStore
 
     public int RemoveExpired()
     {
-        DateTimeOffset oldest = _clock.GetUtcNow() - _options.Validity;
+        DateTimeOffset now = _clock.GetUtcNow();
+        DateTimeOffset oldest = now - _options.Validity;
         lock (_gate)
         {
             int before = _count;
@@ -151,6 +152,14 @@ public sealed class H3PositionStore : IPositionStore
                 if (_measuredAt[slot] < oldest)
                 {
                     Remove(slot);
+                }
+            }
+
+            foreach ((CourierId courier, DateTimeOffset until) in _reservedUntil)
+            {
+                if (until <= now)
+                {
+                    _reservedUntil.Remove(courier); // allowed while enumerating a Dictionary
                 }
             }
 
@@ -192,14 +201,24 @@ public sealed class H3PositionStore : IPositionStore
         return copied;
     }
 
-    public void SetReserved(CourierId courier, bool reserved)
+    public void Reserve(CourierId courier, DateTimeOffset until)
     {
         lock (_gate)
         {
-            if (_slotByCourier.TryGetValue(courier, out int slot))
+            if (_reservedUntil.Count >= _options.Capacity && !_reservedUntil.ContainsKey(courier))
             {
-                _reserved[slot] = reserved;
+                throw new InvalidOperationException("Too many reserved couriers.");
             }
+
+            _reservedUntil[courier] = until;
+        }
+    }
+
+    public void Release(CourierId courier)
+    {
+        lock (_gate)
+        {
+            _reservedUntil.Remove(courier);
         }
     }
 
@@ -212,7 +231,7 @@ public sealed class H3PositionStore : IPositionStore
             int slot = _firstSlotByCell.GetValueOrDefault(cell, NoSlot);
             for (; slot != NoSlot && copied < limit; slot = _next[slot])
             {
-                if (_reserved[slot] || _lastQuery[slot] == query)
+                if (_lastQuery[slot] == query || _reservedUntil.ContainsKey(_courier[slot]))
                 {
                     continue;
                 }
@@ -292,7 +311,6 @@ public sealed class H3PositionStore : IPositionStore
         _sequence[slot] = _sequence[last];
         _position[slot] = _position[last];
         _measuredAt[slot] = _measuredAt[last];
-        _reserved[slot] = _reserved[last];
         _lastQuery[slot] = _lastQuery[last];
         _slotByCourier[_courier[slot]] = slot;
         Link(slot, _cell[last]);

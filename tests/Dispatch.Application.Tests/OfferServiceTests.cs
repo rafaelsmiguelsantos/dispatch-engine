@@ -1,0 +1,185 @@
+using Dispatch.Domain;
+using Xunit;
+
+namespace Dispatch.Application.Tests;
+
+public sealed class OfferServiceTests
+{
+    private readonly EngineFixture _engine = new(new ConstantTravelTimes(60));
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Accepted_order_leaves_and_the_courier_is_busy_until_the_delivery()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        Assert.Equal(OfferOutcome.Ok, (await AcceptAsync(offer)).Outcome);
+        Assert.Equal(0, _engine.Pending.Count);
+
+        await _engine.PlaceAsync(11);
+        Assert.Empty(await _engine.RoundAsync());
+
+        await _engine.Service.CompleteAsync(offer.Id, offer.Courier, Token);
+        Assert.Equal([(11, 1)], await _engine.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Repeated_accept_after_the_delivery_does_not_reserve_the_courier_again()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await AcceptAsync(offer);
+        await _engine.Service.CompleteAsync(offer.Id, offer.Courier, Token);
+
+        Assert.Equal(OfferOutcome.Ok, (await AcceptAsync(offer)).Outcome);
+
+        await _engine.PlaceAsync(11);
+        Assert.Equal([(11, 1)], await _engine.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Declined_order_goes_to_someone_else_and_the_courier_gets_other_orders()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await _engine.Service.DeclineAsync(offer.Id, offer.Courier, 1, Token);
+        Assert.Empty(await _engine.RoundAsync()); // courier 1 is alone and has just refused it
+
+        _engine.SeeCourier(2);
+        await _engine.PlaceAsync(11);
+        Assert.Equal([(10, 2), (11, 1)], (await _engine.RoundAsync()).Order());
+    }
+
+    [Fact]
+    public async Task Courier_is_asked_again_after_the_cooldown()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await _engine.Service.DeclineAsync(offer.Id, offer.Courier, 1, Token);
+
+        _engine.Clock.Advance(_engine.Options.RefusalCooldown);
+        _engine.SeeCourier(1);
+        Assert.Equal([(10, 1)], await _engine.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Unanswered_offer_expires_and_the_order_goes_to_someone_else()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        _engine.Clock.Advance(_engine.Options.Validity);
+        _engine.SeeCourier(1);
+        _engine.SeeCourier(2);
+
+        Assert.Equal(1, await _engine.Service.ExpireAsync(Token));
+        Assert.Equal([(10, 2)], await _engine.RoundAsync());
+        Assert.Equal(OfferOutcome.Expired, (await AcceptAsync(offer)).Outcome);
+    }
+
+    [Fact]
+    public async Task Returned_order_keeps_its_place_in_the_queue()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await _engine.PlaceAsync(11);
+        await _engine.Service.DeclineAsync(offer.Id, offer.Courier, 1, Token);
+
+        var ids = new OrderId[3];
+        DateTimeOffset now = _engine.Clock.GetUtcNow();
+        Assert.Equal(2, _engine.Pending.CopyDue(now, now, ids, new GeoPoint[3], new DateTimeOffset[3]));
+        Assert.Equal([10, 11], ids[..2].Select(id => id.Value));
+    }
+
+    [Fact]
+    public async Task Offer_saved_whose_answer_was_lost_can_still_be_accepted()
+    {
+        _engine.SeeCourier(1);
+        await _engine.PlaceAsync(10);
+        _engine.Offers.FailAfter = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _engine.Scheduler.RunRoundAsync(Token).AsTask());
+
+        // Memory believes nothing happened. The store does not let the order be offered twice.
+        Offer saved = Assert.Single(await _engine.PendingOffersAsync());
+        _engine.SeeCourier(2);
+        Assert.Equal([(10, 1)], await _engine.RoundAsync());
+
+        Assert.Equal(OfferOutcome.Ok, (await AcceptAsync(saved)).Outcome);
+        Assert.Equal(0, _engine.Pending.Count);
+    }
+
+    [Fact]
+    public async Task Expiry_saved_whose_answer_was_lost_does_not_trap_the_order()
+    {
+        await _engine.OfferAsync(10, courier: 1);
+        _engine.Clock.Advance(_engine.Options.Validity);
+        _engine.Offers.FailAfter = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _engine.Service.ExpireAsync(Token).AsTask());
+        _engine.SeeCourier(1);
+        Assert.Empty(await _engine.RoundAsync());
+
+        _engine.Clock.Advance(_engine.Options.HoldGrace);
+        Assert.Equal([(10, 1)], await _engine.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Restart_continues_where_it_stopped()
+    {
+        Offer accepted = await _engine.OfferAsync(10, courier: 1);
+        await AcceptAsync(accepted);
+        Offer pending = await _engine.OfferAsync(11, courier: 2);
+        await _engine.PlaceAsync(12);
+
+        var restarted = new EngineFixture(new ConstantTravelTimes(60), restartedFrom: _engine);
+        await restarted.Service.RecoverAsync(Token);
+        restarted.SeeCourier(1);
+        restarted.SeeCourier(2);
+        Assert.Equal(2, restarted.Pending.Count);
+        Assert.Equal([(11, 2)], await restarted.RoundAsync()); // both couriers are still busy
+
+        await restarted.Service.DeclineAsync(pending.Id, pending.Courier, 1, Token);
+        Assert.Equal([(12, 2)], await restarted.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Order_joins_the_rounds_only_after_it_is_saved()
+    {
+        _engine.SeeCourier(1);
+        _engine.Offers.FailBefore = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _engine.PlaceAsync(10));
+        Assert.Equal(0, _engine.Pending.Count);
+
+        // Saved, but the answer was lost: whoever sent it tries again and it joins once.
+        _engine.Offers.FailAfter = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _engine.PlaceAsync(10));
+        Assert.Equal(AddOrderResult.Added, await _engine.PlaceAsync(10));
+        Assert.Equal(AddOrderResult.Duplicate, await _engine.PlaceAsync(10));
+        Assert.Equal([(10, 1)], await _engine.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Delivered_order_is_not_accepted_again_by_the_intake()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await AcceptAsync(offer);
+
+        Assert.Equal(AddOrderResult.Duplicate, await _engine.PlaceAsync(10));
+        Assert.Equal(0, _engine.Pending.Count);
+    }
+
+    [Fact]
+    public void Blocked_pairs_are_bounded_and_the_oldest_gives_way()
+    {
+        var blocked = new BlockedPairs(_engine.Clock, TimeSpan.FromMinutes(1), capacity: 2);
+        OrderId[] orders = [new(1), new(2), new(3)];
+        CourierId[] couriers = [new(7), new(8)];
+        blocked.Add(new OrderId(1), new CourierId(7));
+        blocked.Add(new OrderId(2), new CourierId(8));
+        blocked.Add(new OrderId(3), new CourierId(7));
+
+        var cells = new int[6];
+        Assert.Equal(2, blocked.CopyCells(orders, couriers, cells));
+        Assert.Equal([3, 4], cells[..2]);
+        Assert.Equal(0, blocked.CopyCells(orders.AsSpan(0, 1), couriers, cells));
+
+        _engine.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(0, blocked.CopyCells(orders, couriers, cells));
+    }
+
+    private Task<OfferResult> AcceptAsync(Offer offer) =>
+        _engine.Service.AcceptAsync(offer.Id, offer.Courier, offer.Version, Token).AsTask();
+}

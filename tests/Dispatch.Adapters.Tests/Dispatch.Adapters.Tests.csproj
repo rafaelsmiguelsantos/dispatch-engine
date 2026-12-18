@@ -14,4 +14,8 @@
     <ProjectReference Include="../../src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Contracts/*.cs" LinkBase="Contracts" />
+  </ItemGroup>
+
 </Project>

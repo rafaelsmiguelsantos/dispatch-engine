@@ -18,4 +18,7 @@ public sealed record RoundOptions
 
     /// <summary>Upper bound of columns.</summary>
     public int MaxCouriers { get; init; } = 1000;
+
+    /// <summary>Most refusals remembered at once.</summary>
+    public int MaxBlockedPairs { get; init; } = 2000;
 }

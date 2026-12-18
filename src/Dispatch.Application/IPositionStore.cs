@@ -27,7 +27,7 @@ public interface IPositionStore
 
     PositionResult Apply(in PositionUpdate update);
 
-    /// <summary>Drops couriers whose last reading is past its validity. Returns how many.</summary>
+    /// <summary>Drops couriers whose last reading is past its validity, and reservations past their time. Returns how many couriers.</summary>
     int RemoveExpired();
 
     /// <summary>
@@ -36,6 +36,11 @@ public interface IPositionStore
     /// </summary>
     int CopyCandidates(ReadOnlySpan<GeoPoint> stores, Span<CourierId> couriers, Span<GeoPoint> positions);
 
-    /// <summary>Hides or shows a courier to future rounds. Ignored if the courier is unknown.</summary>
-    void SetReserved(CourierId courier, bool reserved);
+    /// <summary>
+    /// Hides a courier from the rounds until the given time. It outlives the position: someone who
+    /// loses signal during a delivery is still busy when they come back.
+    /// </summary>
+    void Reserve(CourierId courier, DateTimeOffset until);
+
+    void Release(CourierId courier);
 }
