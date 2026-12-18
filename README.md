@@ -45,11 +45,30 @@ aloca, e os testes de alocação zero são pulados.
 - **Matching**: algoritmo húngaro próprio. Primeiro atende o maior número possível de pedidos;
   entre essas soluções, escolhe a de menor custo total.
 
-### Limitação conhecida
+## Como uma rodada acontece
 
-Quando faltam entregadores, minimizar só o custo da rodada favorece pedidos que **ainda não
-estão prontos**, porque eles custam zero. Um pedido pronto pode ficar para depois. Tratar isso é
-assunto do agendador de rodadas, no próximo marco.
+1. **Posições** entram por uma fila limitada. Cheia, ela faz quem envia esperar. Um único
+   consumidor aplica as leituras e descarta as antigas (sequência dentro da sessão; horário da
+   medição entre sessões).
+2. O **índice H3** guarda a última posição de cada entregador e remove quem está em silêncio há
+   mais de 30 s.
+3. A cada **1 s**, o agendador remove os vencidos e separa os pedidos que ficam prontos em até
+   8 min. Os demais esperam.
+4. Para esses pedidos, o índice devolve os entregadores livres na célula da loja e nos 3 anéis
+   vizinhos. Se não couber todo mundo, cada loja tem uma cota mínima.
+5. O **provedor de trajeto** responde os minutos. Acima de 30 min, o par é inviável. Se a resposta
+   não chegar em 800 ms, a rodada é abandonada e a próxima tenta de novo.
+6. O **matching** decide. Os pedidos decididos saem da fila e os entregadores ficam reservados.
+
+Há dois provedores de trajeto: matriz informada e linha reta (Haversine × fator de desvio).
+
+### Limitações conhecidas
+
+- Quando faltam entregadores, minimizar só o custo da rodada favorece pedidos que **ainda não
+  estão prontos**, porque eles custam zero. Segurar os pedidos até perto da hora reduz o
+  problema, mas não o elimina.
+- A reserva de um entregador ainda não é desfeita por recusa ou entrega concluída. Isso chega
+  com as ofertas, no próximo marco.
 
 ## Arquitetura
 
@@ -58,9 +77,12 @@ Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma refer
 | Projeto | Papel | Estado |
 |---|---|---|
 | `Dispatch.Domain` | Custo, guloso, húngaro. Só a biblioteca base do .NET | pronto |
-| `Dispatch.Application` | Caso de uso da rodada e portas | rodada pronta |
+| `Dispatch.Application` | Rodada, agendador, ingestão, pedidos pendentes e portas | pronto até o marco 2 |
+| `Dispatch.Adapters.InMemory` | Índice espacial de posições em H3 | pronto |
+| `Dispatch.Adapters.TravelTime` | Matriz informada e linha reta | pronto |
+| `Dispatch.Host` | Composição e serviços em segundo plano | sobe, mas ainda sem entrada de dados |
 | `Dispatch.Simulator` | Console | cenário do artigo |
-| `Dispatch.Adapters.*`, `Dispatch.Host` | API, PostgreSQL, trajeto, telemetria, composição | só o esqueleto |
+| `Dispatch.Adapters.Api`, `.Postgres`, `.Telemetry` | API, persistência, métricas | só o esqueleto |
 
 ## Memória e desempenho
 
@@ -69,6 +91,14 @@ Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma refer
 | Guloso | 5,9 µs | 0,72 ms | 0 B |
 | Húngaro, prontidão variada | 53 µs | 6,3 ms | 0 B |
 | Húngaro, toda a comida já pronta | 301 µs | 55 ms | 0 B |
+
+Uma rodada inteira no teto padrão (500 pedidos, 1.000 candidatos tirados de 10.000 entregadores):
+
+| Etapa | Tempo | Alocado |
+|---|---:|---:|
+| Achar candidatos no índice | 18 µs | 0 B |
+| Tempos de trajeto em linha reta | 11,2 ms | 0 B |
+| Tempos de trajeto + matching | 13,3 ms | 0 B |
 
 AMD Ryzen 7 5800H, Windows 11, .NET 11.0.1. O húngaro inclui montar a matriz de custo. O tempo
 depende dos dados: com muitos custos zero, a busca acaba cedo. No pior caso teórico ela cresce
@@ -87,6 +117,12 @@ Escolhas que levam a 0 B:
   tamanho na matriz.
 - **`ValueTask`.** Se o provedor de trajeto responde na hora, o `async` não aloca. Se ele
   realmente espera (uma chamada de rede), essa espera aloca, fora do caminho quente.
+
+- **Índice em arrays paralelos.** Cada entregador ocupa uma posição fixa, e os de uma mesma célula
+  formam uma lista ligada de inteiros. Mover alguém não cria objetos no índice.
+- **Nada cresce sem teto.** Fila, pedidos pendentes, índice e cache de vizinhança têm limite.
+
+O agendador em si aloca um pouco por rodada (os tokens do orçamento de tempo), fora do matching.
 
 ### Investigando um vazamento
 
