@@ -27,8 +27,17 @@ internal sealed class FlakyStore(IOfferStore inner) : IOfferStore
     /// <summary>Runs when the offers are saved but whoever asked for it does not know yet.</summary>
     public Func<Task>? OnCreated { get; set; }
 
-    public ValueTask<bool> AddOrderAsync(Order order, CancellationToken cancellationToken) =>
-        RunAsync(() => inner.AddOrderAsync(order, cancellationToken));
+    public Func<Task>? BeforeSavingOrder { get; set; }
+
+    public ValueTask<SavedOrder> AddOrderAsync(Order order, CancellationToken cancellationToken) =>
+        RunAsync(async () =>
+        {
+            await (BeforeSavingOrder?.Invoke() ?? Task.CompletedTask);
+            return await inner.AddOrderAsync(order, cancellationToken);
+        });
+
+    public ValueTask<CourierOffer?> FindByCourierAsync(CourierId courier, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.FindByCourierAsync(courier, cancellationToken));
 
     public ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken) =>
         RunAsync(() => inner.LoadActiveAsync(cancellationToken));

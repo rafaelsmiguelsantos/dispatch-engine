@@ -42,6 +42,15 @@ public sealed class OfferService(
         }
     }
 
+    /// <summary>What a courier has to do now: answer an offer still in time, or deliver what they accepted.</summary>
+    public async ValueTask<CourierOffer?> FindCurrentAsync(CourierId courier, CancellationToken cancellationToken)
+    {
+        CourierOffer? current = await store.FindByCourierAsync(courier, cancellationToken).ConfigureAwait(false);
+        return current is { Offer: { Status: OfferStatus.Pending } offer } && offer.ExpiresAt <= clock.GetUtcNow()
+            ? null
+            : current;
+    }
+
     /// <summary>Offers each pair of a round. Returns how many offers were created.</summary>
     public async ValueTask<int> OfferAsync(ReadOnlyMemory<RoundDecision> decisions, CancellationToken cancellationToken)
     {

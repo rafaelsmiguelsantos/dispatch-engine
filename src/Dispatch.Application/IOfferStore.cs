@@ -7,14 +7,24 @@ namespace Dispatch.Application;
 /// <param name="LiveOffers">Offers pending or accepted.</param>
 public sealed record ActiveCommitments(IReadOnlyList<Order> OpenOrders, IReadOnlyList<Offer> LiveOffers);
 
+/// <param name="Order">The order as first saved, which may differ from the one just sent.</param>
+/// <param name="NeedsCourier">False once someone has accepted it.</param>
+public readonly record struct SavedOrder(Order Order, bool NeedsCourier);
+
+/// <summary>A courier's live offer and the order it is about.</summary>
+public readonly record struct CourierOffer(Offer Offer, Order Order);
+
 /// <summary>
 /// Output port: the commitments. It guarantees, even against stale callers, that an order and a
 /// courier have at most one live offer, and that each change and its event are saved together.
 /// </summary>
 public interface IOfferStore
 {
-    /// <summary>Saves an order. Saving it again changes nothing. Returns false if it already has a courier.</summary>
-    ValueTask<bool> AddOrderAsync(Order order, CancellationToken cancellationToken);
+    /// <summary>Saves an order. If the id is already known nothing changes, whatever the data sent.</summary>
+    ValueTask<SavedOrder> AddOrderAsync(Order order, CancellationToken cancellationToken);
+
+    /// <summary>The offer this courier has to answer or the one they accepted, if any.</summary>
+    ValueTask<CourierOffer?> FindByCourierAsync(CourierId courier, CancellationToken cancellationToken);
 
     ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken);
 

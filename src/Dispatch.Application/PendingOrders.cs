@@ -5,7 +5,16 @@ namespace Dispatch.Application;
 public enum AddOrderResult
 {
     Added,
+
+    /// <summary>The same order is already known. Nothing changed.</summary>
     Duplicate,
+
+    /// <summary>The id belongs to an order with other data.</summary>
+    Conflict,
+
+    /// <summary>The same id is being saved right now, and that may still fail. Try again shortly.</summary>
+    InProgress,
+
     Full,
 }
 
@@ -15,6 +24,9 @@ public enum AddOrderResult
 /// </summary>
 public sealed class PendingOrders
 {
+    /// <summary>Hold of an order that is not saved yet.</summary>
+    public static readonly DateTimeOffset Unsaved = DateTimeOffset.MaxValue;
+
     private readonly Lock _gate = new();
     private readonly Order[] _orders;
     private readonly Dictionary<OrderId, DateTimeOffset> _heldUntil;
@@ -48,9 +60,11 @@ public sealed class PendingOrders
 
         lock (_gate)
         {
-            if (_heldUntil.ContainsKey(order.Id))
+            if (_heldUntil.TryGetValue(order.Id, out DateTimeOffset knownHold))
             {
-                return AddOrderResult.Duplicate;
+                return knownHold == Unsaved ? AddOrderResult.InProgress
+                    : _orders[IndexOf(order.Id)] == order ? AddOrderResult.Duplicate
+                    : AddOrderResult.Conflict;
             }
 
             if (_count == _orders.Length)
@@ -118,14 +132,21 @@ public sealed class PendingOrders
                 return;
             }
 
-            int index = 0;
-            while (_orders[index].Id != id)
-            {
-                index++;
-            }
-
+            int index = IndexOf(id);
             _count--;
             Array.Copy(_orders, index + 1, _orders, index, _count - index);
         }
+    }
+
+    /// <summary>Only for ids known to be present.</summary>
+    private int IndexOf(OrderId id)
+    {
+        int index = 0;
+        while (_orders[index].Id != id)
+        {
+            index++;
+        }
+
+        return index;
     }
 }

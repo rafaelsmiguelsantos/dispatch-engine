@@ -21,7 +21,7 @@ public sealed class InMemoryOfferStoreTests : OfferStoreContract
         await store.AddOrderAsync(NewOrder(1), Token);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.AddOrderAsync(NewOrder(2), Token).AsTask());
-        Assert.True(await store.AddOrderAsync(NewOrder(1), Token));
+        Assert.True((await store.AddOrderAsync(NewOrder(1), Token)).NeedsCourier);
     }
 
     [Fact]

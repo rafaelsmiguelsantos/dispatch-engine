@@ -191,6 +191,49 @@ public sealed class OfferServiceTests
     }
 
     [Fact]
+    public async Task Order_id_reused_with_other_data_is_refused_before_and_after_the_accept()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        Assert.Equal(AddOrderResult.Duplicate, await _engine.PlaceAsync(10));
+        Assert.Equal(AddOrderResult.Conflict, await _engine.PlaceAsync(10, readyInMinutes: 5));
+
+        await AcceptAsync(offer);
+        Assert.Equal(AddOrderResult.Conflict, await _engine.PlaceAsync(10, readyInMinutes: 5));
+        Assert.Equal(0, _engine.Pending.Count);
+    }
+
+    [Fact]
+    public async Task Repeated_order_hears_nothing_definitive_while_the_first_is_being_saved()
+    {
+        var saving = new TaskCompletionSource();
+        _engine.Offers.BeforeSavingOrder = () => saving.Task;
+        Task<AddOrderResult> first = _engine.PlaceAsync(10);
+
+        Assert.Equal(AddOrderResult.InProgress, await _engine.PlaceAsync(10));
+
+        saving.SetResult();
+        Assert.Equal(AddOrderResult.Added, await first);
+        Assert.Equal(AddOrderResult.Duplicate, await _engine.PlaceAsync(10));
+    }
+
+    [Fact]
+    public async Task Courier_sees_the_offer_until_its_deadline_and_the_delivery_until_its_end()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        Assert.Equal(offer, (await FindAsync())!.Value.Offer);
+        _engine.Clock.Advance(_engine.Options.Validity);
+        Assert.Null(await FindAsync()); // late, even before the sweep
+
+        await _engine.Service.ExpireAsync(Token);
+        Offer second = await _engine.OfferAsync(11, courier: 1);
+        await AcceptAsync(second);
+        _engine.Clock.Advance(_engine.Options.Validity);
+        Assert.Equal(OfferStatus.Accepted, (await FindAsync())!.Value.Offer.Status);
+
+        Task<CourierOffer?> FindAsync() => _engine.Service.FindCurrentAsync(new CourierId(1), Token).AsTask();
+    }
+
+    [Fact]
     public void Blocked_pairs_are_bounded_and_the_oldest_gives_way()
     {
         var blocked = new BlockedPairs(_engine.Clock, TimeSpan.FromMinutes(1), capacity: 2);

@@ -33,21 +33,36 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
         }
     }
 
-    public ValueTask<bool> AddOrderAsync(Order order, CancellationToken cancellationToken)
+    public ValueTask<SavedOrder> AddOrderAsync(Order order, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            if (!_orders.ContainsKey(order.Id))
+            if (!_orders.TryGetValue(order.Id, out (Order Order, long Arrival) saved))
             {
                 if (_orders.Count >= limits.MaxOrders)
                 {
                     throw new InvalidOperationException("The store is at its limit of orders.");
                 }
 
-                _orders.Add(order.Id, (order, ++_lastArrival));
+                saved = (order, ++_lastArrival);
+                _orders.Add(order.Id, saved);
             }
 
-            return ValueTask.FromResult(IsOpen(order.Id));
+            return ValueTask.FromResult(new SavedOrder(saved.Order, IsOpen(order.Id)));
+        }
+    }
+
+    public ValueTask<CourierOffer?> FindByCourierAsync(CourierId courier, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (!_offerByCourier.TryGetValue(courier, out OfferId id))
+            {
+                return ValueTask.FromResult<CourierOffer?>(null);
+            }
+
+            Offer offer = _offers[id];
+            return ValueTask.FromResult<CourierOffer?>(new CourierOffer(offer, _orders[offer.Order].Order));
         }
     }
 

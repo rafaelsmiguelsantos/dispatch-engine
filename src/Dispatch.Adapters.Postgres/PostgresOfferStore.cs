@@ -18,21 +18,40 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         "INSERT INTO outbox (offer_id, order_id, courier_id, expires_at, status, version, occurred_at) "
         + $"SELECT {OfferColumns}, @now FROM changed";
 
-    public async ValueTask<bool> AddOrderAsync(Order order, CancellationToken cancellationToken)
+    public async ValueTask<SavedOrder> AddOrderAsync(Order order, CancellationToken cancellationToken)
     {
+        // The update changes nothing. Unlike DO NOTHING, it returns the row already there, even one
+        // that another connection saved a moment ago.
         await using NpgsqlCommand command = dataSource.CreateCommand(
             """
-            WITH saved AS (
-                INSERT INTO orders (id, latitude, longitude, food_ready_at)
-                VALUES (@id, @latitude, @longitude, @ready)
-                ON CONFLICT DO NOTHING)
-            SELECT NOT EXISTS (SELECT 1 FROM offers WHERE order_id = @id AND status IN (1, 4))
+            INSERT INTO orders (id, latitude, longitude, food_ready_at)
+            VALUES (@id, @latitude, @longitude, @ready)
+            ON CONFLICT (id) DO UPDATE SET id = excluded.id
+            RETURNING id, latitude, longitude, food_ready_at,
+                NOT EXISTS (SELECT 1 FROM offers WHERE order_id = @id AND status IN (1, 4))
             """);
         command.Parameters.AddWithValue("id", order.Id.Value);
         command.Parameters.AddWithValue("latitude", order.Store.Latitude);
         command.Parameters.AddWithValue("longitude", order.Store.Longitude);
         command.Parameters.AddWithValue("ready", order.FoodReadyAt.ToUniversalTime()); // Npgsql only takes UTC
-        return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return new SavedOrder(ReadOrder(reader, 0), reader.GetBoolean(4));
+    }
+
+    public async ValueTask<CourierOffer?> FindByCourierAsync(CourierId courier, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand command = dataSource.CreateCommand(
+            """
+            SELECT f.id, order_id, courier_id, expires_at, status, version, o.id, latitude, longitude, food_ready_at
+            FROM offers f JOIN orders o ON o.id = f.order_id
+            WHERE courier_id = @courier AND status IN (0, 1)
+            """);
+        command.Parameters.AddWithValue("courier", courier.Value);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? new CourierOffer(ReadOffer(reader), ReadOrder(reader, 6))
+            : null;
     }
 
     public async ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken)
@@ -48,10 +67,7 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         {
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                orders.Add(new Order(
-                    new OrderId(reader.GetInt64(0)),
-                    new GeoPoint(reader.GetDouble(1), reader.GetDouble(2)),
-                    reader.GetFieldValue<DateTimeOffset>(3)));
+                orders.Add(ReadOrder(reader, 0));
             }
         }
 
@@ -199,6 +215,12 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
 
         return offers;
     }
+
+    /// <summary>Expects id, latitude, longitude and food_ready_at starting at the given column.</summary>
+    private static Order ReadOrder(NpgsqlDataReader reader, int column) => new(
+        new OrderId(reader.GetInt64(column)),
+        new GeoPoint(reader.GetDouble(column + 1), reader.GetDouble(column + 2)),
+        reader.GetFieldValue<DateTimeOffset>(column + 3));
 
     /// <summary>Expects the columns in the order of <see cref="OfferColumns"/>.</summary>
     private static Offer ReadOffer(NpgsqlDataReader reader) => new(

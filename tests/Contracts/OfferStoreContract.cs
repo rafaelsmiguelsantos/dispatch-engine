@@ -16,18 +16,48 @@ public abstract class OfferStoreContract
     protected static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Saving_an_order_again_changes_nothing_until_it_has_a_courier()
+    public async Task Saving_an_order_again_returns_the_first_one_and_whether_it_needs_a_courier()
     {
-        Assert.True(await Store.AddOrderAsync(NewOrder(1), Token));
-        Assert.True(await Store.AddOrderAsync(NewOrder(1), Token));
+        var open = new SavedOrder(NewOrder(1), NeedsCourier: true);
+        Assert.Equal(open, await Store.AddOrderAsync(NewOrder(1), Token));
+        Assert.Equal(open, await Store.AddOrderAsync(NewOrder(1) with { FoodReadyAt = Now }, Token));
 
         Offer offer = await CreateAsync(1, courier: 1);
-        Assert.True(await Store.AddOrderAsync(NewOrder(1), Token));
+        Assert.Equal(open, await Store.AddOrderAsync(NewOrder(1), Token));
 
         await AcceptAsync(offer);
-        Assert.False(await Store.AddOrderAsync(NewOrder(1), Token));
+        Assert.False((await Store.AddOrderAsync(NewOrder(1), Token)).NeedsCourier);
         await CompleteAsync(offer);
-        Assert.False(await Store.AddOrderAsync(NewOrder(1), Token));
+        Assert.False((await Store.AddOrderAsync(NewOrder(1), Token)).NeedsCourier);
+    }
+
+    [Fact]
+    public async Task Simultaneous_saves_of_one_id_all_see_the_same_order()
+    {
+        for (long id = 1; id <= 20; id++)
+        {
+            SavedOrder[] saved = await Task.WhenAll(Enumerable.Range(0, 8).Select(n => Task.Run(
+                () => Store.AddOrderAsync(NewOrder(id) with { FoodReadyAt = Now.AddMinutes(n) }, Token).AsTask(), Token)));
+
+            Assert.Single(saved.Distinct());
+        }
+    }
+
+    [Fact]
+    public async Task Courier_finds_only_their_live_offer()
+    {
+        await AddOrdersAsync(1);
+        Assert.Null(await Store.FindByCourierAsync(new CourierId(1), Token));
+
+        Offer offer = await CreateAsync(1, courier: 1);
+        Assert.Equal(new CourierOffer(offer, NewOrder(1)), await Store.FindByCourierAsync(new CourierId(1), Token));
+        Assert.Null(await Store.FindByCourierAsync(new CourierId(2), Token));
+
+        OfferResult accepted = await AcceptAsync(offer);
+        Assert.Equal(accepted.Offer, (await Store.FindByCourierAsync(new CourierId(1), Token))!.Value.Offer);
+
+        await CompleteAsync(offer);
+        Assert.Null(await Store.FindByCourierAsync(new CourierId(1), Token));
     }
 
     [Fact]
