@@ -1,0 +1,19 @@
+# PostgreSQL for local use. The password is public on purpose: the port only opens on this machine.
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: dispatch
+      POSTGRES_PASSWORD: dispatch
+      POSTGRES_DB: dispatch
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dispatch"]
+      interval: 2s
+      retries: 15
+
+volumes:
+  postgres-data:

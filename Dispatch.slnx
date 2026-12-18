@@ -15,6 +15,7 @@
     <Project Path="tests/Dispatch.Application.Tests/Dispatch.Application.Tests.csproj" />
     <Project Path="tests/Dispatch.Architecture.Tests/Dispatch.Architecture.Tests.csproj" />
     <Project Path="tests/Dispatch.Domain.Tests/Dispatch.Domain.Tests.csproj" />
+    <Project Path="tests/Dispatch.Integration.Tests/Dispatch.Integration.Tests.csproj" />
     <Project Path="tests/Dispatch.Memory.Tests/Dispatch.Memory.Tests.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
