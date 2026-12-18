@@ -36,7 +36,11 @@ public class RoundBenchmarks
 
         GeoPoint[] stores = [.. Enumerable.Range(0, Orders).Select(_ => RandomPoint(random))];
         DateTimeOffset[] foodReady = [.. stores.Select(_ => clock.GetUtcNow().AddSeconds(random.Next(-300, 480)))];
-        _round = new DispatchRound(_travelTimes, clock, ArrayPool<int>.Shared, ArrayPool<long>.Shared);
+        _round = new DispatchRound(
+            _travelTimes,
+            clock,
+            ArrayPool<int>.Create(DispatchRound.IntBufferLength(Orders, Candidates), 1),
+            ArrayPool<long>.Create(HungarianMatcher.LongScratchLength(Orders, Candidates), 1));
         _request = new RoundRequest(stores, foodReady, _courierPositions);
         FindCandidates();
     }
@@ -51,6 +55,11 @@ public class RoundBenchmarks
     [Benchmark]
     public async ValueTask<AssignmentSummary> TravelTimesPlusMatching() =>
         await _round.RunAsync(DispatchPolicy.Matching, _request, _assignment, CancellationToken.None);
+
+    /// <summary>Half as many couriers as orders: the delay priority decides who is left out.</summary>
+    [Benchmark]
+    public async ValueTask<AssignmentSummary> ScarceCouriers() => await _round.RunAsync(
+        DispatchPolicy.Matching, _request with { Couriers = _courierPositions.AsMemory(0, Orders / 2) }, _assignment, CancellationToken.None);
 
     // About 20 x 20 km.
     private static GeoPoint RandomPoint(Random random) =>

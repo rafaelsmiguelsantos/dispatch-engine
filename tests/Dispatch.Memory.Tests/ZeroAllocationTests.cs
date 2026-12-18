@@ -34,7 +34,10 @@ public sealed class ZeroAllocationTests
         DateTimeOffset[] foodReady = [.. Enumerable.Range(0, orders).Select(_ => now.AddSeconds(random.Next(-300, 1200)))];
         var request = new RoundRequest(new GeoPoint[orders], foodReady, new GeoPoint[couriers]);
         var round = new DispatchRound(
-            new StubTravelTimes(travel), new FixedClock(now), ArrayPool<int>.Shared, ArrayPool<long>.Shared);
+            new StubTravelTimes(travel),
+            new FixedClock(now),
+            ArrayPool<int>.Create(DispatchRound.IntBufferLength(orders, couriers), 1),
+            ArrayPool<long>.Create(HungarianMatcher.LongScratchLength(orders, couriers), 1));
         int[] assignment = new int[orders];
 
         RunRounds(round, policy, request, assignment, WarmUpRounds);
