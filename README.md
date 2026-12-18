@@ -30,8 +30,11 @@ próxima para a pizza e deixa o hambúrguer esfriar. O matching olha os dois ped
 Testes:
 
 ```
-dotnet test --solution Dispatch.slnx
+dotnet test --solution Dispatch.slnx -c Release
 ```
+
+Use `-c Release`: em Debug o compilador gera a máquina de estados do `async` como classe, que
+aloca, e os testes de alocação zero são pulados.
 
 ## Como decide
 

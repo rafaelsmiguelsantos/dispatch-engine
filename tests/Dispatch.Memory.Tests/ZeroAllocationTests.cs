@@ -24,6 +24,10 @@ public sealed class ZeroAllocationTests
     [InlineData(DispatchPolicy.Matching, 80, 40)]
     public void Warm_round_allocates_nothing(DispatchPolicy policy, int orders, int couriers)
     {
+#if DEBUG
+        // Debug builds compile async state machines as classes, so they always allocate.
+        Assert.Skip("Allocation is only meaningful in Release: dotnet test -c Release");
+#endif
         var now = new DateTimeOffset(2026, 1, 1, 20, 0, 0, TimeSpan.Zero);
         var random = new Random(42);
         int[] travel = [.. Enumerable.Range(0, orders * couriers).Select(_ => random.Next(60, 1800))];
