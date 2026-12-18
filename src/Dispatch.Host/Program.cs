@@ -1,6 +1,7 @@
 using System.Buffers;
 using Dispatch.Adapters.Api;
 using Dispatch.Adapters.InMemory;
+using Dispatch.Adapters.JsonLines;
 using Dispatch.Adapters.Postgres;
 using Dispatch.Adapters.TravelTime;
 using Dispatch.Application;
@@ -25,7 +26,6 @@ services.AddSingleton(new PositionStoreOptions());
 services.AddSingleton<IPositionStore, H3PositionStore>();
 services.AddSingleton<ITravelTimeProvider>(new StraightLineTravelTimeProvider());
 services.AddSingleton<IRoundListener, LoggingRoundListener>();
-services.AddSingleton<IEventPublisher, LoggingEventPublisher>();
 services.AddSingleton(new PendingOrders(PendingOrdersCapacity));
 services.AddSingleton(provider => new PositionIngestion(
     provider.GetRequiredService<IPositionStore>(), PositionQueueCapacity));
@@ -61,6 +61,16 @@ else
 {
     services.AddSingleton(new OfferStoreLimits());
     AddOfferStore<InMemoryOfferStore>(services);
+}
+
+// Events go to the log by default; to a file when there is a path (Events__File).
+if (builder.Configuration["Events:File"] is { Length: > 0 } eventsFile)
+{
+    services.AddSingleton<IEventPublisher>(_ => new JsonLinesEventPublisher(eventsFile));
+}
+else
+{
+    services.AddSingleton<IEventPublisher, LoggingEventPublisher>();
 }
 
 services.AddHostedService<StateRecovery>();

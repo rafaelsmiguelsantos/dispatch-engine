@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Dispatch.Adapters.InMemory/Dispatch.Adapters.InMemory.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.JsonLines/Dispatch.Adapters.JsonLines.csproj" />
     <ProjectReference Include="../../src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
   </ItemGroup>
 

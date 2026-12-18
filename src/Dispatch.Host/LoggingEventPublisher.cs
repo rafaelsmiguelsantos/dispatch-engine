@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Dispatch.Host;
 
-/// <summary>Publishes to the log. Milestone 5 adds the file the simulator reads.</summary>
+/// <summary>Publishes to the log, for when nobody configured a file.</summary>
 internal sealed partial class LoggingEventPublisher(ILogger<LoggingEventPublisher> logger) : IEventPublisher
 {
     public ValueTask PublishAsync(IReadOnlyList<DispatchEvent> events, CancellationToken cancellationToken)
