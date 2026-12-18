@@ -44,7 +44,7 @@ public static class HungarianMatcher
         // Scratch arrives dirty from the pool. Only what the algorithm reads first is cleared.
         Span<long> rowPotential = longScratch[..(rows + 1)];
         Span<long> columnPotential = longScratch.Slice(rows + 1, columns + 1);
-        Span<long> slack = longScratch.Slice(rows + columns + 2, columns + 1);
+        Span<long> distance = longScratch.Slice(rows + columns + 2, columns + 1);
         Span<int> rowByColumn = intScratch[..(columns + 1)];
         Span<int> previousColumn = intScratch.Slice(columns + 1, columns + 1);
         Span<int> visited = intScratch.Slice(2 * (columns + 1), columns + 1);
@@ -56,19 +56,21 @@ public static class HungarianMatcher
 
         for (int row = 1; row <= rows; row++)
         {
-            slack.Fill(long.MaxValue);
+            distance.Fill(long.MaxValue);
             visited.Clear();
             rowByColumn[0] = row;
+            distance[0] = 0;
             int column = 0;
+            long reached = 0;
 
-            // Grow a shortest-path tree from this row until it reaches a free column.
+            // Dijkstra over reduced costs: grow a tree from this row until it reaches a free column.
             do
             {
                 visited[column] = 1;
                 int treeRow = rowByColumn[column];
                 int rowStart = (treeRow - 1) * rowStride;
-                long treeRowPotential = rowPotential[treeRow];
-                long delta = long.MaxValue;
+                long offset = reached - rowPotential[treeRow];
+                long nearest = long.MaxValue;
                 int next = 0;
 
                 for (int candidate = 1; candidate <= columns; candidate++)
@@ -80,37 +82,40 @@ public static class HungarianMatcher
 
                     int cell = cost[rowStart + ((candidate - 1) * columnStride)];
                     long value = cell == CostMatrix.Infeasible ? infeasiblePenalty : cell;
-                    long reduced = value - treeRowPotential - columnPotential[candidate];
+                    long throughTree = offset + value - columnPotential[candidate];
+                    long best = distance[candidate];
 
-                    if (reduced < slack[candidate])
+                    if (throughTree < best)
                     {
-                        slack[candidate] = reduced;
+                        best = throughTree;
+                        distance[candidate] = best;
                         previousColumn[candidate] = column;
                     }
 
-                    if (slack[candidate] < delta)
+                    // On a tie a free column wins: it ends the search. Waiting costs are full of
+                    // zeros, so ties are the common case here, not the exception.
+                    if (best < nearest || (best == nearest && rowByColumn[candidate] == 0))
                     {
-                        delta = slack[candidate];
+                        nearest = best;
                         next = candidate;
                     }
                 }
 
-                for (int j = 0; j <= columns; j++)
-                {
-                    if (visited[j] != 0)
-                    {
-                        rowPotential[rowByColumn[j]] += delta;
-                        columnPotential[j] -= delta;
-                    }
-                    else
-                    {
-                        slack[j] -= delta;
-                    }
-                }
-
+                reached = nearest;
                 column = next;
             }
             while (rowByColumn[column] != 0);
+
+            // Potentials change once per row, not once per step, and only inside the tree.
+            for (int j = 0; j <= columns; j++)
+            {
+                if (visited[j] != 0)
+                {
+                    long change = reached - distance[j];
+                    rowPotential[rowByColumn[j]] += change;
+                    columnPotential[j] -= change;
+                }
+            }
 
             // Walk back along the path, shifting each match by one to make room for the new row.
             while (column != 0)
