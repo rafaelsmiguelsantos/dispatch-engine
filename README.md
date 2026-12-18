@@ -34,7 +34,21 @@ dotnet test --solution Dispatch.slnx -c Release
 ```
 
 Use `-c Release`: em Debug o compilador gera a máquina de estados do `async` como classe, que
-aloca, e os testes de alocação zero são pulados.
+aloca, e os testes de alocação zero são pulados. Os testes de integração sobem um PostgreSQL
+descartável no Docker; sem Docker são pulados, e com a variável `CI` definida falham.
+
+### Com PostgreSQL
+
+Por padrão o motor guarda tudo em memória. Para usar o banco, suba-o e informe a conexão:
+
+```
+docker compose up -d --wait
+$env:ConnectionStrings__Dispatch = "Host=localhost;Username=dispatch;Password=dispatch;Database=dispatch"
+dotnet run --project src/Dispatch.Host
+```
+
+(Em bash, `export ConnectionStrings__Dispatch="..."`.) As tabelas são criadas na subida. O motor
+ainda não tem entrada de dados: a API é o próximo marco.
 
 ## Como decide
 
@@ -67,14 +81,51 @@ sem a prioridade, e até maior que o do guloso: é o preço de não abandonar ni
    vizinhos. Se não couber todo mundo, cada loja tem uma cota mínima.
 5. O **provedor de trajeto** responde os minutos. Acima de 30 min, o par é inviável. Se a resposta
    não chegar em 800 ms, a rodada é abandonada e a próxima tenta de novo.
-6. O **matching** decide. Os pedidos decididos saem da fila e os entregadores ficam reservados.
+6. O **matching** decide. Cada par vira uma **oferta**, e o pedido e o entregador saem das próximas
+   rodadas enquanto ela estiver de pé.
 
 Há dois provedores de trajeto: matriz informada e linha reta (Haversine × fator de desvio).
 
-### Limitação conhecida
+## O ciclo de uma oferta
 
-A reserva de um entregador ainda não é desfeita por recusa ou entrega concluída. Isso chega com as
-ofertas, no próximo marco.
+```
+Pendente ── aceite ──> Aceita ── entrega ──> Concluída
+   ├────── recusa ───> Recusada
+   └────── 30 s ─────> Expirada
+```
+
+- **Oferta aceita é a atribuição.** Não há uma segunda tabela para manter em acordo com a primeira.
+- **Aceite repetido devolve o mesmo resultado**, mesmo depois do prazo ou da entrega. O celular pode
+  tentar de novo sem medo.
+- **Recusa ou expiração** devolve o pedido à próxima rodada, no mesmo lugar da fila. O mesmo
+  entregador só volta a ser consultado sobre aquele pedido após 2 min; sem isso, o matching
+  escolheria a mesma pessoa para sempre.
+
+### Duas garantias
+
+**Ninguém recebe dois.** Índices únicos parciais no PostgreSQL permitem uma oferta viva por pedido e
+uma por entregador. Vale mesmo que o código erre. O aceite é uma atualização condicional: só grava
+se a versão ainda é a que foi lida. Se aceite e expiração chegam juntos, um vence e o outro lê o
+resultado.
+
+**Nenhum evento se perde.** A mudança e o evento vão na mesma instrução SQL (*outbox*). Um processo
+à parte publica e só depois marca como publicado. Se cair no meio, o evento sai de novo: quem
+consome deve ignorar repetidos pelo par oferta e versão. Por enquanto a publicação vai para o log.
+
+### Banco e memória
+
+O banco guarda a verdade. A memória guarda só **reservas com prazo**. Se a conexão cair entre gravar
+e responder, a reserva vence sozinha e o pedido volta; se a memória estiver atrasada, o banco recusa
+a oferta. Ao reiniciar, o motor lê do banco os pedidos abertos e as ofertas vivas.
+
+Sem banco, pedidos e ofertas se perdem quando o processo para.
+
+### Limitações conhecidas
+
+- Uma entrega nunca informada como concluída prende o entregador por 2 h; um reinício recomeça esse
+  prazo. Depois, ele volta às rodadas, mas o PostgreSQL ainda recusa novas ofertas para ele.
+- Não há cancelamento de pedido nem de atribuição.
+- A tabela `outbox` só cresce: ainda não há limpeza dos eventos publicados.
 
 ## Arquitetura
 
@@ -82,13 +133,14 @@ Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma refer
 
 | Projeto | Papel | Estado |
 |---|---|---|
-| `Dispatch.Domain` | Custo, guloso, húngaro. Só a biblioteca base do .NET | pronto |
-| `Dispatch.Application` | Rodada, agendador, ingestão, pedidos pendentes e portas | pronto até o marco 2 |
-| `Dispatch.Adapters.InMemory` | Índice espacial de posições em H3 | pronto |
+| `Dispatch.Domain` | Custo, guloso, húngaro, estados da oferta. Só a biblioteca base do .NET | pronto |
+| `Dispatch.Application` | Rodada, agendador, ingestão, ofertas, outbox e portas | pronto até o marco 3 |
+| `Dispatch.Adapters.InMemory` | Índice espacial em H3; ofertas e outbox em memória | pronto |
+| `Dispatch.Adapters.Postgres` | Pedidos, ofertas, outbox e migrações | pronto |
 | `Dispatch.Adapters.TravelTime` | Matriz informada e linha reta | pronto |
 | `Dispatch.Host` | Composição e serviços em segundo plano | sobe, mas ainda sem entrada de dados |
 | `Dispatch.Simulator` | Console | cenário do artigo |
-| `Dispatch.Adapters.Api`, `.Postgres`, `.Telemetry` | API, persistência, métricas | só o esqueleto |
+| `Dispatch.Adapters.Api`, `.Telemetry` | API, métricas | só o esqueleto |
 
 ## Memória e desempenho
 
@@ -103,8 +155,9 @@ Uma rodada inteira no teto padrão (500 pedidos, 1.000 candidatos tirados de 10.
 | Etapa | Tempo | Alocado |
 |---|---:|---:|
 | Achar candidatos no índice | 18 µs | 0 B |
+| Achar recusas recentes (lista cheia, 2.000) | 0,34 ms | 0 B |
 | Tempos de trajeto em linha reta | 11,2 ms | 0 B |
-| Tempos de trajeto + matching | 13,1 ms | 0 B |
+| Tempos de trajeto + matching | 14,0 ms | 0 B |
 
 AMD Ryzen 7 5800H, Windows 11, .NET 11.0.1. O húngaro inclui montar a matriz de custo. O tempo
 depende dos dados: com muitos custos zero, a busca acaba cedo. No pior caso teórico ela cresce
@@ -130,7 +183,7 @@ Escolhas que levam a 0 B:
   formam uma lista ligada de inteiros. Mover alguém não cria objetos no índice.
 - **Nada cresce sem teto.** Fila, pedidos pendentes, índice e cache de vizinhança têm limite.
 
-O agendador em si aloca um pouco por rodada (os tokens do orçamento de tempo), fora do matching.
+Fora do matching, a rodada aloca um pouco: os tokens do orçamento de tempo, as ofertas e a gravação.
 
 ### Investigando um vazamento
 
