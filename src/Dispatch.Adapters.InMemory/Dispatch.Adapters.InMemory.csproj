@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="pocketken.H3" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Dispatch.Application/Dispatch.Application.csproj" />
   </ItemGroup>
 
