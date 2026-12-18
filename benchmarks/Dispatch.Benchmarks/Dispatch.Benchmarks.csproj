@@ -9,6 +9,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../src/Dispatch.Adapters.InMemory/Dispatch.Adapters.InMemory.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
     <ProjectReference Include="../../src/Dispatch.Domain/Dispatch.Domain.csproj" />
   </ItemGroup>
 
