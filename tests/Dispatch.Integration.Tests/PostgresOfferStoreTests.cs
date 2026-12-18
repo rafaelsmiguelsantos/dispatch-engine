@@ -92,6 +92,18 @@ public sealed class PostgresOfferStoreTests(PostgresFixture database)
     }
 
     [Fact]
+    public async Task Time_finer_than_the_database_keeps_is_not_taken_for_another_order()
+    {
+        Order order = NewOrder(1) with { FoodReadyAt = Now.AddTicks(1_234_567) }; // PostgreSQL stops at 10 ticks
+
+        Assert.Equal(AddOrderResult.Added, await PlaceAsync());
+        Assert.Equal(AddOrderResult.Added, await PlaceAsync()); // still open, and this memory had never seen it
+
+        // Each intake has its own memory, as after a restart.
+        ValueTask<AddOrderResult> PlaceAsync() => new OrderIntake(new PendingOrders(1), Store).PlaceAsync(order, Token);
+    }
+
+    [Fact]
     public async Task Local_time_is_saved_as_the_same_instant()
     {
         var saoPaulo = new DateTimeOffset(2026, 1, 1, 20, 6, 0, TimeSpan.FromHours(-3));
