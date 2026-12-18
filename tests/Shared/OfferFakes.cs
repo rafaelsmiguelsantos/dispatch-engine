@@ -24,6 +24,9 @@ internal sealed class FlakyStore(IOfferStore inner) : IOfferStore
     /// <summary>The next call saves and then fails, like a connection lost while the answer travels.</summary>
     public bool FailAfter { get; set; }
 
+    /// <summary>Runs when the offers are saved but whoever asked for it does not know yet.</summary>
+    public Func<Task>? OnCreated { get; set; }
+
     public ValueTask<bool> AddOrderAsync(Order order, CancellationToken cancellationToken) =>
         RunAsync(() => inner.AddOrderAsync(order, cancellationToken));
 
@@ -32,7 +35,12 @@ internal sealed class FlakyStore(IOfferStore inner) : IOfferStore
 
     public ValueTask<IReadOnlySet<OfferId>> CreateAsync(
         ReadOnlyMemory<Offer> offers, DateTimeOffset now, CancellationToken cancellationToken) =>
-        RunAsync(() => inner.CreateAsync(offers, now, cancellationToken));
+        RunAsync(async () =>
+        {
+            IReadOnlySet<OfferId> created = await inner.CreateAsync(offers, now, cancellationToken);
+            await (OnCreated?.Invoke() ?? Task.CompletedTask);
+            return created;
+        });
 
     public ValueTask<OfferResult> ChangeAsync(
         OfferId id, Func<Offer, OfferResult> change, DateTimeOffset now, CancellationToken cancellationToken) =>

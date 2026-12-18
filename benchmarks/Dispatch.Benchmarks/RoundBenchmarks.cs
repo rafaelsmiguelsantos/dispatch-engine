@@ -13,13 +13,17 @@ public class RoundBenchmarks
 {
     private const int Orders = 500;
     private const int Candidates = 1000;
+    private const int Refusals = 2000;
 
     private readonly StraightLineTravelTimeProvider _travelTimes = new();
     private readonly CourierId[] _courierIds = new CourierId[Candidates];
     private readonly GeoPoint[] _courierPositions = new GeoPoint[Candidates];
     private readonly int[] _travel = new int[Orders * Candidates];
     private readonly int[] _assignment = new int[Orders];
+    private readonly OrderId[] _orderIds = [.. Enumerable.Range(0, Orders).Select(id => new OrderId(id))];
+    private readonly int[] _cells = new int[Refusals];
     private H3PositionStore _positions = null!;
+    private BlockedPairs _blocked = null!;
     private DispatchRound _round = null!;
     private RoundRequest _request;
 
@@ -43,10 +47,20 @@ public class RoundBenchmarks
             ArrayPool<long>.Create(HungarianMatcher.LongScratchLength(Orders, Candidates), 1));
         _request = new RoundRequest(stores, foodReady, _courierPositions);
         FindCandidates();
+
+        _blocked = new BlockedPairs(clock, TimeSpan.FromMinutes(2), Refusals);
+        for (int i = 0; i < Refusals; i++)
+        {
+            _blocked.Add(_orderIds[random.Next(Orders)], _courierIds[random.Next(Candidates)]);
+        }
     }
 
     [Benchmark]
     public int FindCandidates() => _positions.CopyCandidates(_request.Stores.Span, _courierIds, _courierPositions);
+
+    /// <summary>The list of refusals full, all of them about this round.</summary>
+    [Benchmark]
+    public int FindBlockedPairs() => _blocked.CopyCells(_orderIds, _courierIds, _cells);
 
     [Benchmark]
     public async ValueTask StraightLineTravelTimes() => await _travelTimes

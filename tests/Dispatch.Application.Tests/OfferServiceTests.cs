@@ -49,6 +49,35 @@ public sealed class OfferServiceTests
     }
 
     [Fact]
+    public async Task Order_already_offered_is_not_tried_with_anyone_else_meanwhile()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        _engine.SeeCourier(2);
+        await _engine.RoundAsync();
+        await _engine.Service.DeclineAsync(offer.Id, offer.Courier, 1, Token);
+
+        // Had the second round tried courier 2, the conflict would have blocked the pair.
+        Assert.Equal([(10, 2)], await _engine.RoundAsync());
+    }
+
+    [Fact]
+    public async Task Refusal_that_arrives_before_the_save_returns_is_not_lost()
+    {
+        _engine.SeeCourier(1);
+        await _engine.PlaceAsync(10);
+        _engine.Offers.OnCreated = async () =>
+        {
+            Offer offer = Assert.Single(await _engine.PendingOffersAsync());
+            await _engine.Service.DeclineAsync(offer.Id, offer.Courier, 1, Token);
+        };
+        await _engine.RoundAsync();
+        _engine.Offers.OnCreated = null;
+
+        _engine.SeeCourier(2);
+        Assert.Equal([(10, 2)], await _engine.RoundAsync());
+    }
+
+    [Fact]
     public async Task Courier_is_asked_again_after_the_cooldown()
     {
         Offer offer = await _engine.OfferAsync(10, courier: 1);
