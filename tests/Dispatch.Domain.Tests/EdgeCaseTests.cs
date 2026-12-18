@@ -33,6 +33,15 @@ public sealed class EdgeCaseTests
         Assert.Equal([X, X - 1], Solver.Cost([X, X - 1], [-10], couriers: 2));
 
     [Fact]
+    public void Delay_priority_is_the_same_for_every_courier_and_keeps_infeasible_pairs()
+    {
+        int[] cost = [10, X, 0, X - 5];
+        CostMatrix.AddDelayPriority(cost, [-60, 40], couriers: 2);
+
+        Assert.Equal([10, X, 200, X - 1], cost);
+    }
+
+    [Fact]
     public void Food_ready_before_the_round_counts_the_time_already_waited() =>
         Assert.Equal(new Pickup(60, FoodWaitSeconds: 180, CourierWaitSeconds: 0), Pickup.At(60, -120));
 

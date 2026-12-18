@@ -19,6 +19,10 @@ public sealed class DispatchRound(
     private readonly int _maxTravelSeconds =
         maxTravel is { } limit ? checked((int)limit.TotalSeconds) : CostMatrix.Infeasible;
 
+    /// <summary>Length of the <c>int</c> buffer a round rents: both matrices, ready times and scratch.</summary>
+    public static int IntBufferLength(int orders, int couriers) =>
+        checked((2 * orders * couriers) + orders + HungarianMatcher.IntScratchLength(orders, couriers));
+
     /// <param name="policy">How to choose the pairs.</param>
     /// <param name="request">Orders and couriers of this round.</param>
     /// <param name="courierByOrder">Output, one entry per order: courier index or <see cref="Assignment.None"/>.</param>
@@ -36,10 +40,9 @@ public sealed class DispatchRound(
 
         DateTimeOffset now = clock.GetUtcNow();
         int cells = checked(orders * couriers);
-        int intLength = checked((2 * cells) + orders + HungarianMatcher.IntScratchLength(orders, couriers));
 
         // One rental per element type, sliced by Decide: fewer rentals, fewer chances to leak one.
-        int[] ints = intPool.Rent(intLength);
+        int[] ints = intPool.Rent(IntBufferLength(orders, couriers));
         try
         {
             long[] longs = longPool.Rent(HungarianMatcher.LongScratchLength(orders, couriers));
@@ -101,6 +104,7 @@ public sealed class DispatchRound(
                 break;
             case DispatchPolicy.Matching:
                 CostMatrix.Fill(travel, foodReady, couriers, cost);
+                CostMatrix.AddDelayPriority(cost, foodReady, couriers);
                 HungarianMatcher.Solve(cost, couriers, courierByOrder, longs, scratch);
                 break;
             default:

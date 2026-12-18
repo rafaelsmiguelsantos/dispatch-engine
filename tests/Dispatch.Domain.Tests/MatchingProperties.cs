@@ -57,6 +57,27 @@ public sealed class MatchingProperties
         Assert.True(matching.CompareTo(greedy) <= 0, $"matching {matching}, greedy {greedy}");
     }
 
+    [Property]
+    public void Delay_priority_changes_nothing_when_every_order_is_served(Round round)
+    {
+        (int Unassigned, long Cost) plain = Score(round, Matching(round));
+        (int Unassigned, long Cost) prioritized = Score(round, MatchingByDelay(round));
+
+        // It may pick other orders to leave out, but never serves fewer of them.
+        Assert.Equal(plain.Unassigned, prioritized.Unassigned);
+        if (plain.Unassigned == 0)
+        {
+            Assert.Equal(plain.Cost, prioritized.Cost);
+        }
+    }
+
+    private static int[] MatchingByDelay(Round round)
+    {
+        int[] cost = Solver.Cost(round.Travel, round.FoodReady, round.Couriers);
+        CostMatrix.AddDelayPriority(cost, round.FoodReady, round.Couriers);
+        return Solver.Hungarian(cost, round.Orders, round.Couriers);
+    }
+
     private static int[] Greedy(Round round) => Solver.Greedy(round.Travel, round.Orders, round.Couriers);
 
     private static int[] Matching(Round round) =>
