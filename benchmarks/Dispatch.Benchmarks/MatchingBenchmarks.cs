@@ -9,6 +9,7 @@ public class MatchingBenchmarks
 {
     private int[] _travel = [];
     private int[] _foodReady = [];
+    private int[] _allFoodReady = [];
     private int[] _cost = [];
     private int[] _assignment = [];
     private int[] _intScratch = [];
@@ -26,6 +27,7 @@ public class MatchingBenchmarks
         (double X, double Y)[] couriers = Points(random);
         _travel = [.. stores.SelectMany(store => couriers.Select(courier => TravelSeconds(store, courier)))];
         _foodReady = [.. Enumerable.Range(0, Size).Select(_ => random.Next(-300, 1200))];
+        _allFoodReady = new int[Size];
         _cost = new int[Size * Size];
         _assignment = new int[Size];
         _intScratch = new int[HungarianMatcher.IntScratchLength(Size, Size)];
@@ -40,9 +42,15 @@ public class MatchingBenchmarks
     }
 
     [Benchmark]
-    public int Hungarian()
+    public int Hungarian() => Match(_foodReady);
+
+    /// <summary>Hard case: every order is ready, so almost no pair costs zero and searches get longer.</summary>
+    [Benchmark]
+    public int HungarianAllFoodReady() => Match(_allFoodReady);
+
+    private int Match(int[] foodReady)
     {
-        CostMatrix.Fill(_travel, _foodReady, Size, _cost);
+        CostMatrix.Fill(_travel, foodReady, Size, _cost);
         HungarianMatcher.Solve(_cost, Size, _assignment, _longScratch, _intScratch);
         return _assignment[0];
     }
