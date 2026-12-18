@@ -1,0 +1,21 @@
+namespace Dispatch.Application;
+
+public sealed record RoundOptions
+{
+    /// <summary>Time between rounds. Longer rounds see more pairs at once; shorter ones answer sooner.</summary>
+    public TimeSpan Interval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long a round may wait for travel times before giving up.</summary>
+    public TimeSpan Budget { get; init; } = TimeSpan.FromMilliseconds(800);
+
+    /// <summary>An order enters the rounds only when its food is this close to ready.</summary>
+    public TimeSpan HoldUntilReadyIn { get; init; } = TimeSpan.FromMinutes(8);
+
+    public DispatchPolicy Policy { get; init; } = DispatchPolicy.Matching;
+
+    /// <summary>Upper bound of rows. Caps both memory and the time spent in the matcher.</summary>
+    public int MaxOrders { get; init; } = 500;
+
+    /// <summary>Upper bound of columns.</summary>
+    public int MaxCouriers { get; init; } = 1000;
+}
