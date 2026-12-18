@@ -1,27 +1,33 @@
 using System.Buffers;
 using Dispatch.Adapters.InMemory;
+using Dispatch.Adapters.Postgres;
 using Dispatch.Adapters.TravelTime;
 using Dispatch.Application;
 using Dispatch.Domain;
 using Dispatch.Host;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Npgsql;
 
 const int PositionQueueCapacity = 10_000;
 const int PendingOrdersCapacity = 5_000;
 TimeSpan maxTravel = TimeSpan.FromMinutes(30);
 
 var rounds = new RoundOptions();
+var offers = new OfferOptions();
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 IServiceCollection services = builder.Services;
 
 services.AddSingleton(TimeProvider.System);
 services.AddSingleton(rounds);
+services.AddSingleton(offers);
 services.AddSingleton(new PositionStoreOptions());
 services.AddSingleton<IPositionStore, H3PositionStore>();
 services.AddSingleton<ITravelTimeProvider>(new StraightLineTravelTimeProvider());
 services.AddSingleton<IRoundListener, LoggingRoundListener>();
+services.AddSingleton<IEventPublisher, LoggingEventPublisher>();
 services.AddSingleton(new PendingOrders(PendingOrdersCapacity));
 services.AddSingleton(provider => new PositionIngestion(
     provider.GetRequiredService<IPositionStore>(), PositionQueueCapacity));
@@ -34,8 +40,43 @@ services.AddSingleton(provider => new DispatchRound(
     ArrayPool<int>.Create(DispatchRound.IntBufferLength(rounds.MaxOrders, rounds.MaxCouriers), maxArraysPerBucket: 1),
     ArrayPool<long>.Create(HungarianMatcher.LongScratchLength(rounds.MaxOrders, rounds.MaxCouriers), maxArraysPerBucket: 1),
     maxTravel));
+services.AddSingleton(provider => new BlockedPairs(
+    provider.GetRequiredService<TimeProvider>(), offers.RefusalCooldown, rounds.MaxBlockedPairs));
+services.AddSingleton<OrderIntake>();
+services.AddSingleton<OfferService>();
 services.AddSingleton<RoundScheduler>();
+services.AddSingleton(provider => new EventRelay(
+    provider.GetRequiredService<IEventLog>(),
+    provider.GetRequiredService<IEventPublisher>(),
+    provider.GetRequiredService<TimeProvider>()));
+
+// Memory by default; PostgreSQL when there is a connection string (ConnectionStrings__Dispatch).
+if (builder.Configuration.GetConnectionString("Dispatch") is { Length: > 0 } connectionString)
+{
+    services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString)); // the container disposes it
+    services.AddSingleton<DatabaseMigrator>();
+    services.AddHostedService<DatabaseMigration>();
+    AddOfferStore<PostgresOfferStore>(services);
+}
+else
+{
+    services.AddSingleton(new OfferStoreLimits());
+    AddOfferStore<InMemoryOfferStore>(services);
+}
+
+services.AddHostedService<StateRecovery>();
 services.AddHostedService<PositionIngestionWorker>();
 services.AddHostedService<RoundSchedulerWorker>();
+services.AddHostedService<OfferExpiryWorker>();
+services.AddHostedService<EventRelayWorker>();
 
 await builder.Build().RunAsync();
+
+// One instance behind both ports: the offers and their events share the same transaction.
+static void AddOfferStore<T>(IServiceCollection services)
+    where T : class, IOfferStore, IEventLog
+{
+    services.AddSingleton<T>();
+    services.AddSingleton<IOfferStore>(provider => provider.GetRequiredService<T>());
+    services.AddSingleton<IEventLog>(provider => provider.GetRequiredService<T>());
+}
