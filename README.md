@@ -15,17 +15,33 @@ Acompanha o artigo "Como o iFood encontra um entregador?", da newsletter
 Precisa apenas do [SDK do .NET 11](https://dotnet.microsoft.com/download). Nenhum banco.
 
 ```
-dotnet run --project src/Dispatch.Simulator
+dotnet run -c Release --project src/Dispatch.Host
 ```
 
+Em outro terminal, na raiz do repositório:
+
 ```
-Greedy   | Ana -> pizza, Bruno -> hambúrguer    | comida esperando: 9 min | espera dos entregadores: 4 min
-Matching | Bruno -> pizza, Ana -> hambúrguer    | comida esperando: 0 min | espera dos entregadores: 2 min
+curl.exe -H "Content-Type: application/json" -d "@examples/article.json" http://localhost:5080/comparisons
+```
+
+(No Linux e no macOS, `curl`.) A resposta, formatada:
+
+```json
+[
+  { "policy": "Greedy",
+    "assignments": [{ "order": "pizza", "courier": "Ana" }, { "order": "hambúrguer", "courier": "Bruno" }],
+    "foodWaitMinutes": 9, "courierWaitMinutes": 4 },
+  { "policy": "Matching",
+    "assignments": [{ "order": "pizza", "courier": "Bruno" }, { "order": "hambúrguer", "courier": "Ana" }],
+    "foodWaitMinutes": 0, "courierWaitMinutes": 2 }
+]
 ```
 
 É o cenário do artigo: às 20h00, Ana está a 2 min da pizzaria e a 3 min da hamburgueria; Bruno,
 a 4 e 12 min. A pizza fica pronta às 20h06 e o hambúrguer às 20h03. O guloso manda a mais
 próxima para a pizza e deixa o hambúrguer esfriar. O matching olha os dois pedidos juntos.
+
+Sem servidor, `dotnet run --project src/Dispatch.Simulator` mostra o mesmo no terminal.
 
 Testes:
 
@@ -47,8 +63,35 @@ $env:ConnectionStrings__Dispatch = "Host=localhost;Username=dispatch;Password=di
 dotnet run --project src/Dispatch.Host
 ```
 
-(Em bash, `export ConnectionStrings__Dispatch="..."`.) As tabelas são criadas na subida. O motor
-ainda não tem entrada de dados: a API é o próximo marco.
+(Em bash, `export ConnectionStrings__Dispatch="..."`.) As tabelas são criadas na subida.
+
+## A API
+
+| Chamada | O que faz |
+|---|---|
+| `PUT /orders/{id}` | Envia um pedido |
+| `GET /couriers/{id}/offer` | O que o entregador tem para fazer: oferta a responder ou entrega aceita. 204 se nada |
+| `POST /offers/{id}/accept` e `/decline` | Responde à oferta |
+| `POST /offers/{id}/complete` | Informa a entrega |
+| `POST /comparisons` | Compara guloso e matching sobre tempos informados. Não mexe em nada real |
+| gRPC `Positions.Report` | Fluxo de posições, uma conexão longa por entregador |
+
+HTTP na porta 5080 e gRPC na 5081: sem TLS, os dois protocolos não dividem a mesma porta. O contrato
+HTTP está em `/openapi/v1.json` e o gRPC em
+[`positions.proto`](src/Dispatch.Adapters.Api/Protos/positions.proto).
+
+- **Repetir é seguro.** O id do pedido é a chave de idempotência: 201 na primeira vez, 200 na
+  repetição, 409 se o id já pertence a um pedido com outros dados. Aceite, recusa e entrega repetidos
+  devolvem o mesmo resultado.
+- **Validação na borda.** Coordenada impossível, campo ausente ou horário a mais de 24 h viram 400,
+  com o motivo. Nada inválido chega ao motor.
+- **Limite de taxa.** 50 chamadas por segundo por endereço, com folga para rajadas de 100. Acima
+  disso, 429 com `Retry-After`. Atrás de um proxy, todos contam como um endereço só.
+- **Posições não têm esse limite.** Se o motor atrasa, ele para de ler, e o HTTP/2 faz quem envia
+  esperar. A memória não cresce.
+
+> **Não há autenticação.** Quem souber o número de um entregador responde por ele. Por isso as portas
+> só abrem em `localhost`; não exponha o motor como está.
 
 ## Como decide
 
@@ -125,6 +168,8 @@ Sem banco, pedidos e ofertas se perdem quando o processo para.
 - Uma entrega nunca informada como concluída prende o entregador por 2 h; um reinício recomeça esse
   prazo. Depois, ele volta às rodadas, mas o PostgreSQL ainda recusa novas ofertas para ele.
 - Não há cancelamento de pedido nem de atribuição.
+- Se a conexão com o banco cair no instante do aceite e o celular não repetir a chamada, o motor
+  continua tentando ofertar um pedido que já tem dono. O banco recusa todas as vezes, e reiniciar resolve.
 - A tabela `outbox` só cresce: ainda não há limpeza dos eventos publicados.
 
 ## Arquitetura
@@ -134,13 +179,14 @@ Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma refer
 | Projeto | Papel | Estado |
 |---|---|---|
 | `Dispatch.Domain` | Custo, guloso, húngaro, estados da oferta. Só a biblioteca base do .NET | pronto |
-| `Dispatch.Application` | Rodada, agendador, ingestão, ofertas, outbox e portas | pronto até o marco 3 |
+| `Dispatch.Application` | Rodada, agendador, ingestão, ofertas, outbox e portas | pronto até o marco 4 |
 | `Dispatch.Adapters.InMemory` | Índice espacial em H3; ofertas e outbox em memória | pronto |
 | `Dispatch.Adapters.Postgres` | Pedidos, ofertas, outbox e migrações | pronto |
 | `Dispatch.Adapters.TravelTime` | Matriz informada e linha reta | pronto |
-| `Dispatch.Host` | Composição e serviços em segundo plano | sobe, mas ainda sem entrada de dados |
+| `Dispatch.Host` | Composição e serviços em segundo plano | pronto |
 | `Dispatch.Simulator` | Console | cenário do artigo |
-| `Dispatch.Adapters.Api`, `.Telemetry` | API, métricas | só o esqueleto |
+| `Dispatch.Adapters.Api` | HTTP, gRPC, validação e limite de taxa | pronto |
+| `Dispatch.Adapters.Telemetry` | Métricas | só o esqueleto |
 
 ## Memória e desempenho
 
