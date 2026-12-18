@@ -1,0 +1,11 @@
+{
+  "couriers": ["Ana", "Bruno"],
+  "orders": [
+    { "name": "pizza", "readyInMinutes": 6 },
+    { "name": "hambúrguer", "readyInMinutes": 3 }
+  ],
+  "travelMinutes": [
+    [2, 4],
+    [3, 12]
+  ]
+}

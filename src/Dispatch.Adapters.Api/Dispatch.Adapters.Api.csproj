@@ -1,7 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Grpc.AspNetCore" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Dispatch.Application/Dispatch.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The client side serves the tests. -->
+    <Protobuf Include="Protos/positions.proto" GrpcServices="Both" />
   </ItemGroup>
 
 </Project>

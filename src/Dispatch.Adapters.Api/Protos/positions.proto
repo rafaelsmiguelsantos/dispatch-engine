@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package dispatch.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option csharp_namespace = "Dispatch.Adapters.Api.Grpc";
+
+service Positions {
+  // One long stream per connection. When the engine falls behind it stops reading, and HTTP/2 flow
+  // control makes the sender wait.
+  rpc Report(stream PositionReading) returns (ReportSummary);
+}
+
+message PositionReading {
+  int64 courier_id = 1;
+
+  // Changes every time the courier's app starts. The sequence restarts with it.
+  int64 session = 2;
+  int64 sequence = 3;
+
+  double latitude = 4;
+  double longitude = 5;
+
+  // When the phone measured it, not when it was sent.
+  google.protobuf.Timestamp measured_at = 6;
+}
+
+message ReportSummary {
+  // Queued for the index, which may still drop old readings.
+  int64 received = 1;
+
+  // Impossible coordinates or no valid time.
+  int64 rejected = 2;
+}

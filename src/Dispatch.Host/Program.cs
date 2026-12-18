@@ -1,13 +1,11 @@
 using System.Buffers;
+using Dispatch.Adapters.Api;
 using Dispatch.Adapters.InMemory;
 using Dispatch.Adapters.Postgres;
 using Dispatch.Adapters.TravelTime;
 using Dispatch.Application;
 using Dispatch.Domain;
 using Dispatch.Host;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Npgsql;
 
 const int PositionQueueCapacity = 10_000;
@@ -17,7 +15,7 @@ TimeSpan maxTravel = TimeSpan.FromMinutes(30);
 var rounds = new RoundOptions();
 var offers = new OfferOptions();
 
-HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
+WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 IServiceCollection services = builder.Services;
 
 services.AddSingleton(TimeProvider.System);
@@ -45,6 +43,7 @@ services.AddSingleton(provider => new BlockedPairs(
 services.AddSingleton<OrderIntake>();
 services.AddSingleton<OfferService>();
 services.AddSingleton<RoundScheduler>();
+services.AddSingleton<PolicyComparison>();
 services.AddSingleton(provider => new EventRelay(
     provider.GetRequiredService<IEventLog>(),
     provider.GetRequiredService<IEventPublisher>(),
@@ -70,7 +69,11 @@ services.AddHostedService<RoundSchedulerWorker>();
 services.AddHostedService<OfferExpiryWorker>();
 services.AddHostedService<EventRelayWorker>();
 
-await builder.Build().RunAsync();
+services.AddDispatchApi();
+
+WebApplication app = builder.Build();
+app.UseDispatchApi();
+await app.RunAsync();
 
 // One instance behind both ports: the offers and their events share the same transaction.
 static void AddOfferStore<T>(IServiceCollection services)

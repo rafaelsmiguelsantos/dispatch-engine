@@ -85,6 +85,13 @@ public sealed class PostgresOfferStoreTests(PostgresFixture database)
     }
 
     [Fact]
+    public async Task Whole_engine_delivers_an_order_on_this_database()
+    {
+        await using var engine = new EngineServer(database.ConnectionString);
+        await ApiTests.FullDeliveryAsync(engine);
+    }
+
+    [Fact]
     public async Task Local_time_is_saved_as_the_same_instant()
     {
         var saoPaulo = new DateTimeOffset(2026, 1, 1, 20, 6, 0, TimeSpan.FromHours(-3));
