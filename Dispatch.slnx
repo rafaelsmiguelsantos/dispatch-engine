@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Dispatch.Adapters.Api/Dispatch.Adapters.Api.csproj" />
+    <Project Path="src/Dispatch.Adapters.InMemory/Dispatch.Adapters.InMemory.csproj" />
+    <Project Path="src/Dispatch.Adapters.Postgres/Dispatch.Adapters.Postgres.csproj" />
+    <Project Path="src/Dispatch.Adapters.Telemetry/Dispatch.Adapters.Telemetry.csproj" />
+    <Project Path="src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
+    <Project Path="src/Dispatch.Application/Dispatch.Application.csproj" />
+    <Project Path="src/Dispatch.Domain/Dispatch.Domain.csproj" />
+    <Project Path="src/Dispatch.Host/Dispatch.Host.csproj" />
+    <Project Path="src/Dispatch.Simulator/Dispatch.Simulator.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Dispatch.Application.Tests/Dispatch.Application.Tests.csproj" />
+    <Project Path="tests/Dispatch.Architecture.Tests/Dispatch.Architecture.Tests.csproj" />
+    <Project Path="tests/Dispatch.Domain.Tests/Dispatch.Domain.Tests.csproj" />
+    <Project Path="tests/Dispatch.Memory.Tests/Dispatch.Memory.Tests.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Dispatch.Benchmarks/Dispatch.Benchmarks.csproj" />
+  </Folder>
+</Solution>

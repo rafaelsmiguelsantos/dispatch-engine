@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Dispatch.Application/Dispatch.Application.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.Api/Dispatch.Adapters.Api.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.Postgres/Dispatch.Adapters.Postgres.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.InMemory/Dispatch.Adapters.InMemory.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.Telemetry/Dispatch.Adapters.Telemetry.csproj" />
+  </ItemGroup>
+
+</Project>

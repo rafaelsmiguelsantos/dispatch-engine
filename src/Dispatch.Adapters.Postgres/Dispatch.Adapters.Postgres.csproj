@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Dispatch.Application/Dispatch.Application.csproj" />
+  </ItemGroup>
+
+</Project>
