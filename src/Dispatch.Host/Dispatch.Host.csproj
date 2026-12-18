@@ -5,6 +5,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Dispatch.Application/Dispatch.Application.csproj" />
     <ProjectReference Include="../../src/Dispatch.Adapters.Api/Dispatch.Adapters.Api.csproj" />
     <ProjectReference Include="../../src/Dispatch.Adapters.Postgres/Dispatch.Adapters.Postgres.csproj" />
