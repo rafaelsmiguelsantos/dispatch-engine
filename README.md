@@ -196,8 +196,8 @@ dotnet run -c Release --project src/Dispatch.Simulator -- compare
 
 - **Sobra gente (800/h): empate na comida.** O guloso até ganha por cerca de um segundo. O ganho do
   matching está no entregador, que espera muito menos na loja.
-- **Falta gente (1.600/h): o matching ganha por muito.** O guloso segue a ordem de chegada e gasta
-  entregador em pedido que ainda está na cozinha.
+- **Falta gente (1.600/h): o matching ganha por muito.** Mandar gente cedo demais explica só uma parte:
+  sem antecedência nenhuma (`--hold-minutes 0`), o guloso ainda espera 12,1, contra 5,0 do matching.
 - **No meio (1.200/h), parte da diferença é do ajuste, não do algoritmo.** Com os 8 min de
   antecedência padrão, o guloso manda gente cedo demais. Com 6 min (`--hold-minutes 6`), ele cai para
   0,56, contra 0,51 do matching: quase empate. A 1.600/h, o melhor guloso entre 0 e 12 min de
