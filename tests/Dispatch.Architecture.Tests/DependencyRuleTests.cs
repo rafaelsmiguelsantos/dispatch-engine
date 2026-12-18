@@ -14,6 +14,7 @@ public sealed class DependencyRuleTests
     private const string Domain = "Dispatch.Domain";
     private const string Application = "Dispatch.Application";
     private const string Host = "Dispatch.Host";
+    private const string Simulator = "Dispatch.Simulator";
     private const string AdapterPrefix = "Dispatch.Adapters.";
 
     public static TheoryData<string> SourceProjects => new(Projects.Keys);
@@ -56,7 +57,10 @@ public sealed class DependencyRuleTests
         Domain => false,
         Application => to == Domain,
         Host => to is Domain or Application || to.StartsWith(AdapterPrefix, StringComparison.Ordinal),
-        _ => to is Domain or Application, // adapters and the simulator
+
+        // The second composition root: it runs the real engine, but with nothing that needs a server.
+        Simulator => to is Domain or Application or AdapterPrefix + "InMemory" or AdapterPrefix + "TravelTime" or AdapterPrefix + "JsonLines",
+        _ => to is Domain or Application, // adapters
     };
 
     private static IEnumerable<string> References(string project, string kind) =>

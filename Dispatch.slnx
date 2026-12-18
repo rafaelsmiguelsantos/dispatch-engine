@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Dispatch.Adapters.Api/Dispatch.Adapters.Api.csproj" />
     <Project Path="src/Dispatch.Adapters.InMemory/Dispatch.Adapters.InMemory.csproj" />
+    <Project Path="src/Dispatch.Adapters.JsonLines/Dispatch.Adapters.JsonLines.csproj" />
     <Project Path="src/Dispatch.Adapters.Postgres/Dispatch.Adapters.Postgres.csproj" />
     <Project Path="src/Dispatch.Adapters.Telemetry/Dispatch.Adapters.Telemetry.csproj" />
     <Project Path="src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
@@ -17,6 +18,7 @@
     <Project Path="tests/Dispatch.Domain.Tests/Dispatch.Domain.Tests.csproj" />
     <Project Path="tests/Dispatch.Integration.Tests/Dispatch.Integration.Tests.csproj" />
     <Project Path="tests/Dispatch.Memory.Tests/Dispatch.Memory.Tests.csproj" />
+    <Project Path="tests/Dispatch.Simulator.Tests/Dispatch.Simulator.Tests.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Dispatch.Benchmarks/Dispatch.Benchmarks.csproj" />
