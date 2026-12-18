@@ -153,7 +153,8 @@ resultado.
 
 **Nenhum evento se perde.** A mudança e o evento vão na mesma instrução SQL (*outbox*). Um processo
 à parte publica e só depois marca como publicado. Se cair no meio, o evento sai de novo: quem
-consome deve ignorar repetidos pelo par oferta e versão. Por enquanto a publicação vai para o log.
+consome deve ignorar repetidos pelo par oferta e versão. A publicação vai para o log ou, com
+`Events__File` definido, para um arquivo JSONL: um evento por linha, só de acréscimo.
 
 ### Banco e memória
 
@@ -170,7 +171,51 @@ Sem banco, pedidos e ofertas se perdem quando o processo para.
 - Não há cancelamento de pedido nem de atribuição.
 - Se a conexão com o banco cair no instante do aceite e o celular não repetir a chamada, o motor
   continua tentando ofertar um pedido que já tem dono. O banco recusa todas as vezes, e reiniciar resolve.
-- A tabela `outbox` só cresce: ainda não há limpeza dos eventos publicados.
+- A tabela `outbox` e o arquivo de eventos só crescem: ainda não há limpeza nem rotação.
+
+## O matching compensa?
+
+O simulador põe uma cidade sintética em volta do **motor real**: as mesmas rodadas, ofertas e outbox.
+Só o relógio, as posições e as respostas são inventados. As duas políticas enfrentam os mesmos
+pedidos, e cada entregador responde igual ao mesmo pedido nas duas.
+
+```
+dotnet run -c Release --project src/Dispatch.Simulator -- compare
+```
+
+300 entregadores, 60 lojas, 1 h de pedidos, 10 noites por carga. Tempos em minutos:
+
+| Pedidos/h | Política | Comida esperando (média) | p95 | Espera do entregador | Noites melhores |
+|---:|---|---:|---:|---:|---:|
+| 800 | Guloso | 0,01 | 0,0 | 5,12 | 9 de 10 |
+| 800 | Matching | 0,03 | 0,1 | 0,93 | 1 de 10 |
+| 1.200 | Guloso | 4,15 | 17,9 | 2,40 | 0 de 10 |
+| 1.200 | Matching | 0,69 | 4,8 | 1,29 | 10 de 10 |
+| 1.600 | Guloso | 18,08 | 44,2 | 1,12 | 0 de 10 |
+| 1.600 | Matching | 0,89 | 4,2 | 0,75 | 10 de 10 |
+
+- **Sobra gente (800/h): empate na comida.** O guloso até ganha por cerca de um segundo. O ganho do
+  matching está no entregador, que espera muito menos na loja.
+- **Falta gente (1.600/h): o matching ganha por muito.** O guloso segue a ordem de chegada e gasta
+  entregador em pedido que ainda está na cozinha.
+- **No meio (1.200/h), parte da diferença é do ajuste, não do algoritmo.** Com os 8 min de
+  antecedência padrão, o guloso manda gente cedo demais. Com 6 min (`--hold-minutes 6`), ele cai para
+  0,56, contra 0,51 do matching: quase empate. A 1.600/h, o melhor guloso entre 0 e 12 min de
+  antecedência ainda espera 10,8, contra 0,8 do melhor matching.
+
+É um modelo: velocidade constante, tempo de cozinha sempre certo, ninguém entra nem sai do turno. Os
+números comparam políticas entre si; não preveem uma operação real.
+
+### Gravar e repetir
+
+```
+dotnet run -c Release --project src/Dispatch.Simulator -- record noite
+dotnet run -c Release --project src/Dispatch.Simulator -- replay noite
+```
+
+`record` guarda o cenário e os eventos na pasta. `replay` roda de novo, confere evento por evento e só
+então testa a outra política no mesmo cenário. Se uma mudança no motor alterar a decisão, ele aponta o
+primeiro evento diferente.
 
 ## Arquitetura
 
@@ -184,7 +229,8 @@ Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma refer
 | `Dispatch.Adapters.Postgres` | Pedidos, ofertas, outbox e migrações | pronto |
 | `Dispatch.Adapters.TravelTime` | Matriz informada e linha reta | pronto |
 | `Dispatch.Host` | Composição e serviços em segundo plano | pronto |
-| `Dispatch.Simulator` | Console | cenário do artigo |
+| `Dispatch.Adapters.JsonLines` | Eventos em arquivo: escrita e leitura | pronto |
+| `Dispatch.Simulator` | Cenário do artigo, comparação, gravação e reexecução | pronto |
 | `Dispatch.Adapters.Api` | HTTP, gRPC, validação e limite de taxa | pronto |
 | `Dispatch.Adapters.Telemetry` | Métricas | só o esqueleto |
 

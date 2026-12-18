@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Dispatch.Adapters.Api;
 using Dispatch.Adapters.Api.Grpc;
+using Dispatch.Adapters.JsonLines;
 using Dispatch.Application;
 using Dispatch.Domain;
 using Grpc.Core;
@@ -50,6 +51,42 @@ public sealed class ApiTests
         Assert.Equal(OfferStatus.Completed, (await engine.AnswerAsync(id, "complete", courier: 1)).Offer!.Status);
         Assert.Null(await engine.FindOfferAsync(1));
         Assert.Equal(HttpStatusCode.OK, await engine.PlaceAsync(10, order));
+    }
+
+    [Fact]
+    public async Task Events_reach_the_file_when_there_is_one()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            await using (var engine = new EngineServer(eventsFile: path))
+            {
+                await FullDeliveryAsync(engine);
+                while (await CountLinesAsync(path) < 3)
+                {
+                    await Task.Delay(20, Token);
+                }
+            }
+
+            List<OfferStatus> statuses = [];
+            await foreach (DispatchEvent item in JsonLinesEventReader.ReadAsync(path, Token))
+            {
+                statuses.Add(item.Offer.Status);
+            }
+
+            Assert.Equal([OfferStatus.Pending, OfferStatus.Accepted, OfferStatus.Completed], statuses);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        static async Task<int> CountLinesAsync(string path)
+        {
+            await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(file);
+            return (await reader.ReadToEndAsync(Token)).Count(letter => letter == '\n');
+        }
     }
 
     [Fact]

@@ -27,12 +27,15 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
     private static readonly Position Store = new(-23.55, -46.63);
 
     private readonly string? _connectionString;
+    private readonly string? _eventsFile;
     private readonly OfferOptions _offers;
     private readonly ApiOptions _api;
     private readonly GrpcChannel _channel;
 
-    public EngineServer(string? connectionString = null, OfferOptions? offers = null, ApiOptions? api = null)
+    public EngineServer(
+        string? connectionString = null, OfferOptions? offers = null, ApiOptions? api = null, string? eventsFile = null)
     {
+        _eventsFile = eventsFile;
         _connectionString = connectionString;
         _offers = offers ?? new OfferOptions();
         _api = api ?? new ApiOptions { RequestsPerSecond = 10_000, Burst = 10_000 };
@@ -120,6 +123,7 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
         builder.UseSetting("Kestrel:Endpoints:Http:Url", "http://127.0.0.1:0");
         builder.UseSetting("Kestrel:Endpoints:Grpc:Url", "http://127.0.0.1:0");
         builder.UseSetting("ConnectionStrings:Dispatch", _connectionString ?? "");
+        builder.UseSetting("Events:File", _eventsFile ?? "");
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton(new RoundOptions { Interval = TimeSpan.FromMilliseconds(50) });
