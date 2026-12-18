@@ -44,6 +44,15 @@ aloca, e os testes de alocação zero são pulados.
 - **Guloso** (linha de base): um pedido por vez, na ordem de chegada, para o livre mais próximo.
 - **Matching**: algoritmo húngaro próprio. Primeiro atende o maior número possível de pedidos;
   entre essas soluções, escolhe a de menor custo total.
+- **Prioridade por atraso**: quando faltam entregadores, quem fica de fora é decidido também pelo
+  atraso. Sem isso, um pedido pronto poderia perder a vez para sempre para pedidos ainda na
+  cozinha, que custam zero.
+
+A prioridade soma a cada pedido um valor igual para todos os entregadores: 2 × a diferença entre a
+hora em que ele fica pronto e a do pedido mais atrasado da rodada. Por ser igual na linha toda, ela
+não muda a escolha quando todos os pedidos são atendidos. O peso é 2 porque 1 apenas anularia a
+espera que já está no custo. Na falta de entregadores, o custo da rodada pode ficar maior do que
+sem a prioridade, e até maior que o do guloso: é o preço de não abandonar ninguém.
 
 ## Como uma rodada acontece
 
@@ -62,13 +71,10 @@ aloca, e os testes de alocação zero são pulados.
 
 Há dois provedores de trajeto: matriz informada e linha reta (Haversine × fator de desvio).
 
-### Limitações conhecidas
+### Limitação conhecida
 
-- Quando faltam entregadores, minimizar só o custo da rodada favorece pedidos que **ainda não
-  estão prontos**, porque eles custam zero. Segurar os pedidos até perto da hora reduz o
-  problema, mas não o elimina.
-- A reserva de um entregador ainda não é desfeita por recusa ou entrega concluída. Isso chega
-  com as ofertas, no próximo marco.
+A reserva de um entregador ainda não é desfeita por recusa ou entrega concluída. Isso chega com as
+ofertas, no próximo marco.
 
 ## Arquitetura
 
@@ -98,7 +104,7 @@ Uma rodada inteira no teto padrão (500 pedidos, 1.000 candidatos tirados de 10.
 |---|---:|---:|
 | Achar candidatos no índice | 18 µs | 0 B |
 | Tempos de trajeto em linha reta | 11,2 ms | 0 B |
-| Tempos de trajeto + matching | 13,3 ms | 0 B |
+| Tempos de trajeto + matching | 13,1 ms | 0 B |
 
 AMD Ryzen 7 5800H, Windows 11, .NET 11.0.1. O húngaro inclui montar a matriz de custo. O tempo
 depende dos dados: com muitos custos zero, a busca acaba cedo. No pior caso teórico ela cresce
@@ -113,6 +119,8 @@ Escolhas que levam a 0 B:
 - **Quem chama é dono dos buffers.** O domínio recebe `Span<T>` e nunca aluga nem cria arrays.
 - **Um aluguel por tipo.** A rodada aluga um `int[]` e um `long[]` do `ArrayPool`, fatia e
   devolve em `finally`.
+- **Pool dedicado, não o `Shared`.** O `ArrayPool.Shared` pode descartar arrays ociosos quando há
+  uma coleta completa, e a rodada seguinte alocaria megabytes de novo. O pool do `Host` guarda o seu.
 - **Segundos inteiros, não `double`.** Somas exatas, sem tolerância de comparação, e metade do
   tamanho na matriz.
 - **`ValueTask`.** Se o provedor de trajeto responde na hora, o `async` não aloca. Se ele
