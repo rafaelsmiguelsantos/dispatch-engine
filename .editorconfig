@@ -1,0 +1,24 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{csproj,props,slnx,json,yml}]
+indent_size = 2
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+
+# Resource disposal rules are errors: in .NET most leaks are a forgotten Dispose.
+dotnet_diagnostic.CA1001.severity = error
+dotnet_diagnostic.CA1816.severity = error
+dotnet_diagnostic.CA2000.severity = error
+dotnet_diagnostic.CA2213.severity = error
+
+[{tests,benchmarks}/**.cs]
+# Test names read as sentences, with underscores.
+dotnet_diagnostic.CA1707.severity = none
