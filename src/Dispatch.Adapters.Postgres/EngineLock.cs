@@ -128,7 +128,8 @@ public sealed class EngineLock(NpgsqlDataSource dataSource, TimeProvider clock) 
             // If this machine loses power nobody closes the connection, and the server could take hours
             // to notice. With the timeout it ends the session after 10 s without a heartbeat.
             await using var command = new NpgsqlCommand(
-                "SET idle_session_timeout = '10s'; SELECT pg_try_advisory_lock(@key)", connection) { CommandTimeout = 5 };
+                "SET idle_session_timeout = '10s'; SELECT pg_try_advisory_lock(@key)", connection)
+            { CommandTimeout = 5 };
             command.Parameters.AddWithValue("key", Key);
             if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
