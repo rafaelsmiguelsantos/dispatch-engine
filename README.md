@@ -12,11 +12,11 @@ Acompanha o artigo "Como o iFood encontra um entregador?", da newsletter
 > **É um modelo didático.** Não reproduz o algoritmo do iFood nem de qualquer outra empresa, e
 > usa apenas dados sintéticos.
 
-[![Maquete 3D do motor, da API ao simulador](docs/solution-design.png)](docs/index.html)
+[![Maquete 3D do motor, da API ao simulador](docs/solution-design.png)](https://claude.ai/artifact/SZGdrYfHS2vtECb9gfZ6fJ)
 
-A [maquete interativa](docs/index.html) mostra cada etapa e como uma entrega trabalho para a outra. Baixe o
-arquivo e abra no navegador; precisa de internet. Ela é o desenho da solução, e algumas peças ficaram de
-fora do código: motor de rotas (OSRM), com cache e circuit breaker, Kafka e Dapper, trocado por Npgsql puro.
+A [maquete interativa](https://claude.ai/artifact/SZGdrYfHS2vtECb9gfZ6fJ) mostra cada etapa e como uma entrega trabalho para a outra; há uma
+cópia em [`docs/index.html`](docs/index.html). Ela é o desenho da solução, e algumas peças ficaram de fora do
+código: motor de rotas (OSRM), com cache e circuit breaker, Kafka e Dapper, trocado por Npgsql puro.
 
 ## Rode em 60 segundos
 
