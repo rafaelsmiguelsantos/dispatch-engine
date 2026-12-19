@@ -15,3 +15,4 @@ Formato do [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Métricas por OpenTelemetry e painel do Grafana.
 - Docker Compose com o motor, PostgreSQL, Prometheus e Grafana.
 - CI com testes e verificação de alocação zero.
+- Maquete 3D interativa do desenho da solução.

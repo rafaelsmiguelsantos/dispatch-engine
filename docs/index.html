@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motor de despacho: desenho de solução em 3D</title>
+<meta name="claude:search" content="Maquete 3D interativa do desenho de solução de um motor de despacho de entregas em .NET. A pessoa gira o modelo, clica em cada bloco e lê as tecnologias, as técnicas e como cada etapa entrega trabalho para a seguinte, ou percorre o fluxo passo a passo. Cada componente tem uma forma própria (portão, funil, colmeia, relógio, banco de dados) sobre uma plataforma bege, com pacotes animados entre as etapas. Diagrama de arquitetura, solution design.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Inter:wght@400;600&family=Lora:wght@600;700&display=swap">
+<style>
+:root{--bg:#f3f2ed;--card:#fff;--ink:#16181d;--mut:#5f6876;--line:#dcd9cf;--acc:#1f6f5c;--accs:#e3f0ec;--amb:#a8700a;--ambs:#fbf1dc;--sl:#3b4656;--sls:#e6e9ee}
+@media (prefers-color-scheme:dark){:root{--bg:#17191c;--card:#22262b;--ink:#eceef1;--mut:#a3abb8;--line:#343a42;--acc:#5cc2a8;--accs:#1e3a34;--amb:#e9b949;--ambs:#3a3018;--sl:#b9c3d1;--sls:#2c333c}}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:400 15px/1.55 Inter,system-ui,sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 400px;grid-template-rows:100vh}
+@media (max-width:900px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:58vh auto}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#stage{position:relative;min-width:0;overflow:hidden}
+#stage canvas{display:block;width:100%;height:100%;touch-action:none}
+#head{position:absolute;left:20px;top:16px;right:20px;pointer-events:none}
+#head h1{font:700 24px/1.2 Lora,serif;margin:0 0 4px}
+#head p{margin:0;color:var(--mut);font-size:13px}
+#legend{position:absolute;left:20px;bottom:16px;display:flex;flex-wrap:wrap;gap:6px 14px;font:500 11px "IBM Plex Mono",monospace;color:var(--mut);pointer-events:none}
+#legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+#labels{position:absolute;inset:0;pointer-events:none}
+.lb{position:absolute;transform:translate(-50%,-100%);background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:3px 10px;font:600 11px "IBM Plex Mono",monospace;white-space:nowrap;pointer-events:auto;cursor:pointer;color:var(--ink)}
+.lb.on{border-color:var(--acc);background:var(--acc);color:var(--bg)}
+.lb.dim{opacity:.45}
+@media (max-width:900px){.lb.dim{display:none!important}}
+</style>
+<main id="stage" aria-label="Maquete 3D do motor de despacho">
+  <div id="head"><h1>Motor de despacho</h1><p>Desenho de solução. Arraste para girar, role para aproximar, clique em um bloco.</p></div>
+  <div id="labels"></div>
+  <div id="legend">
+    <span><i style="background:#fff;border:1px solid #c9ccd2"></i>Borda e externos</span>
+    <span><i style="background:#1f6f5c"></i>Motor em memória</span>
+    <span><i style="background:#e9b949"></i>Dados duráveis</span>
+    <span><i style="background:#3b4656"></i>Transversal</span>
+  </div>
+</main>
+<style>
+#panel{background:var(--card);border-left:1px solid var(--line);padding:22px 22px 18px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+@media (max-width:900px){#panel{border-left:0;border-top:1px solid var(--line)}}
+#step{font:600 12px "IBM Plex Mono",monospace;color:var(--acc);letter-spacing:.04em}
+#panel h2{font:700 24px/1.2 Lora,serif;margin:2px 0 0}
+#what{margin:0}
+#panel h3{font:600 11px "IBM Plex Mono",monospace;letter-spacing:.08em;color:var(--mut);margin:6px 0 6px;text-transform:uppercase}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips span{background:var(--accs);color:var(--acc);border-radius:8px;padding:3px 9px;font:500 12px "IBM Plex Mono",monospace}
+#tech ul,#how ul{margin:0;padding-left:18px}#tech li{margin:3px 0}
+.io{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.io div{background:var(--bg);border-radius:10px;padding:10px 12px;font-size:13px}
+.io b{display:block;font:600 11px "IBM Plex Mono",monospace;color:var(--mut);margin-bottom:4px}
+.io button{display:block;background:none;border:0;padding:1px 0;color:var(--acc);font:600 13px Inter,sans-serif;cursor:pointer;text-align:left}
+.io button:hover{text-decoration:underline}
+#nav{margin-top:auto;display:flex;gap:8px;padding-top:10px}
+#nav button{flex:1;border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px;font:600 14px Inter,sans-serif;cursor:pointer}
+#nav button.pri{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+#nav button:focus-visible,.lb:focus-visible,.io button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+</style>
+<aside id="panel" aria-live="polite">
+  <div><div id="step"></div><h2 id="name"></h2></div>
+  <p id="what"></p>
+  <div><h3>Tecnologias</h3><div class="chips" id="chips"></div></div>
+  <div id="tech"><h3>Conceitos e técnicas</h3><ul id="techs"></ul></div>
+  <div class="io"><div><b>RECEBE DE</b><span id="from"></span></div><div><b>ENTREGA PARA</b><span id="to"></span></div></div>
+  <div id="nav"><button id="prev">Anterior</button><button id="next" class="pri">Próxima etapa</button></div>
+</aside>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const G = { edge: '#ffffff', mem: '#1f6f5c', data: '#e9b949', cross: '#3b4656' };
+const S = [
+ { id:'api', n:'API de entrada', g:'edge', p:[-7.5,-9], h:1.3,
+   what:'Porta única do sistema. Recebe pedidos das lojas, posições e aceites dos entregadores, e recusa o que chega malformado antes de gastar o motor.',
+   chips:['ASP.NET Core Minimal APIs','gRPC streaming','OpenAPI'],
+   t:['Validação na borda','Chave de idempotência em pedidos e aceites','Limite de taxa por cliente','Posições por stream, pedidos por HTTP'],
+   to:['ing','off'] },
+ { id:'ing', n:'Ingestão de posições', g:'mem', p:[-7.5,-3], h:1.5,
+   what:'Absorve a enxurrada de posições sem travar a API e decide quais atualizações ainda valem.',
+   chips:['System.Threading.Channels','BackgroundService'],
+   t:['Fila limitada com backpressure','Um único escritor: sem locks no índice','Sequência por sessão do aparelho + horário da medição','Atualização antiga é descartada'],
+   to:['idx'] },
+ { id:'idx', n:'Índice espacial', g:'mem', p:[-2.5,-3], h:1.9,
+   what:'Guarda onde cada entregador foi visto por último e responde rápido "quem está perto desta loja?".',
+   chips:['H3 (células hexagonais)','struct-of-arrays','Dictionary<ulong, …>'],
+   t:['Busca na célula da loja e nas vizinhas','Posição com prazo de validade (frescor)','Só em memória: nada vai para disco','Leitura por snapshot, sem bloquear a escrita'],
+   to:['sch'] },
+ { id:'sch', n:'Agendador de rodadas', g:'mem', p:[2.5,-3], h:1.6,
+   what:'Em vez de decidir a cada pedido que chega, junta o que está na mesa e dispara uma rodada a cada poucos segundos.',
+   chips:['PeriodicTimer','BackgroundService','TimeProvider'],
+   t:['Rodadas curtas (1 a 2 s)','Segura o pedido até perto da hora de ficar pronto','Orçamento de tempo por rodada','Relógio injetável para testes determinísticos'],
+   to:['cst'] },
+ { id:'eta', n:'Tempo de trajeto', g:'edge', p:[7.5,-9], h:1.3,
+   what:'Responde "quantos minutos de A até B?". É a única peça que pode saber de ruas; o motor só consome os minutos.',
+   chips:['ITravelTimeProvider','Haversine','OSRM (opcional)','Microsoft.Extensions.Resilience'],
+   t:['Três provedores: matriz informada, linha reta com fator, motor de rotas','Cache por par de células','Timeout e circuit breaker','Se o provedor externo cair, volta para linha reta'],
+   to:['cst'] },
+ { id:'cst', n:'Matriz de custo', g:'mem', p:[7.5,-3], h:2.1,
+   what:'Transforma candidatos e pedidos em números: quanto custa cada par entregador-pedido.',
+   chips:['Span<T>','ArrayPool<T>','readonly struct'],
+   t:['Saída = max(chegada, pronto)','Custo = minutos de comida esperando','Par inviável recebe custo infinito','Mesmo buffer a cada rodada: 0 B alocados'],
+   to:['mat'] },
+ { id:'mat', n:'Matching', g:'mem', p:[7.5,3], h:2.4,
+   what:'Escolhe o melhor conjunto de pares, e não o melhor par isolado. É o coração do motor.',
+   chips:['Algoritmo húngaro (C# próprio)','BenchmarkDotNet'],
+   t:['Atribuição ótima um-para-um','Matriz retangular: pode sobrar pedido ou entregador','Guloso "mais perto primeiro" como linha de base','Tempo e memória medidos a cada mudança'],
+   to:['off'] },
+ { id:'off', n:'Ofertas', g:'data', p:[2.5,3], h:1.8,
+   what:'Leva a decisão até o entregador e cuida do que acontece depois: aceite, recusa ou silêncio.',
+   chips:['Máquina de estados (enum)','Npgsql','Dapper'],
+   t:['Oferta com identificador, validade e versão','Aceite por atualização condicional','Aceite repetido devolve o mesmo resultado','Recusa ou expiração devolve o pedido à próxima rodada'],
+   to:['pg','sch'] },
+ { id:'pg', n:'PostgreSQL', g:'data', p:[2.5,9], h:1.4,
+   what:'Guarda só o que é compromisso: pedidos, ofertas e atribuições. É onde uma queda não pode perder nada.',
+   chips:['PostgreSQL','Índice único parcial','Migrations'],
+   t:['Uma atribuição ativa por pedido e por entregador','Atribuição e evento gravados na mesma transação','Coluna de versão para concorrência otimista','Testes de integração com Testcontainers'],
+   to:['evt'] },
+ { id:'evt', n:'Eventos (outbox)', g:'data', p:[-2.5,9], h:1.3,
+   what:'Publica o que foi decidido, para quem quiser reagir ou analisar, sem acoplar o motor a ninguém.',
+   chips:['Outbox no PostgreSQL','JSONL','Kafka (opcional)'],
+   t:['Entrega ao menos uma vez','Consumidores idempotentes','Log só de acréscimo','Cada rodada registra entradas e decisão'],
+   to:['sim'] },
+ { id:'sim', n:'Simulador', g:'edge', p:[-7.5,9], h:1.5,
+   what:'Reexecuta uma noite com outra regra e compara. É como se testa uma política sem usar o jantar de ninguém de cobaia.',
+   chips:['Console .NET','Semente fixa','xUnit'],
+   t:['Cenário reproduzível','Estado diverge depois de cada decisão diferente','Primeiro reproduz a noite conhecida, depois testa a regra nova','Compara guloso e matching no mesmo cenário'],
+   to:[] },
+ { id:'obs', n:'Observabilidade', g:'cross', p:[12.5,0], h:3.4,
+   what:'Mede o motor por dentro. Sem isso, um painel verde pode esconder uma fila de motos na porta.',
+   chips:['OpenTelemetry','Prometheus','Grafana','Logs estruturados'],
+   t:['Duração de cada rodada','Minutos de comida esperando','Espera do entregador na loja','Taxa de aceite e bytes alocados por rodada'],
+   to:[] },
+ { id:'qa', n:'Qualidade e entrega', g:'cross', p:[-5,3], h:0.9,
+   what:'O que torna o repositório confiável para quem chega: roda com um comando e prova o que afirma.',
+   chips:['xUnit','FsCheck','Testcontainers','GitHub Actions','Docker Compose'],
+   t:['Cenário do artigo como teste de aceitação','Testes de propriedade: nunca dois pedidos para o mesmo entregador','CI com build, testes e benchmark','Sobe tudo com docker compose up'],
+   to:[] },
+];
+S.forEach(s => { s.p = [s.p[0] * 1.3, s.p[1] * 1.3]; if (s.w) s.w *= 1.3; if (s.d) s.d *= 1.3; });
+const byId = Object.fromEntries(S.map(s => [s.id, s]));
+S.forEach(s => s.from = S.filter(o => o.to.includes(s.id)).map(o => o.id));
+
+const stage = document.getElementById('stage'), dark = matchMedia('(prefers-color-scheme:dark)');
+const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true;
+stage.insertBefore(renderer.domElement, stage.firstChild);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, 1, 300);
+camera.position.set(25, 33, 42);
+const ctl = new OrbitControls(camera, renderer.domElement);
+ctl.target.set(2.6, 0, 0.6); ctl.enableDamping = true; ctl.maxPolarAngle = 1.35; ctl.minDistance = 18; ctl.maxDistance = 100;
+const hemi = new THREE.HemisphereLight(0xffffff, 0xe6e2d6, 1.5); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 1.9); sun.position.set(-12, 30, 16); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 26, bottom: -26, near: 1, far: 110 }); sun.shadow.bias = -0.0006; scene.add(sun);
+const mat = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 });
+const base = new THREE.Mesh(new RoundedBoxGeometry(43, 0.5, 34, 4, 0.25), mat('#e9e7df')); base.position.set(2.6, -0.25, 0); base.receiveShadow = true; scene.add(base);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), mat('#f3f2ed')); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.52; ground.receiveShadow = true; scene.add(ground);
+
+const meshes = [], labels = document.getElementById('labels'), spin = [], belt = [];
+const K = { w: '#ffffff', ink: '#2b2f36', g: '#1f6f5c', mint: '#7fd1bd', sal: '#e8735a', y: '#e9b949', gr: '#c9ccd2', pale: '#dfe9e4' };
+const bx = (w, h, d, c, x = 0, y = 0, z = 0, r = 0.06) => { const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2.1, h / 2.1, d / 2.1)), mat(c)); m.position.set(x, y, z); return m; };
+const cy = (rt, rb, h, c, x = 0, y = 0, z = 0, seg = 28) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat(c)); m.position.set(x, y, z); return m; };
+const sp = (r, c, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14), mat(c)); m.position.set(x, y, z); return m; };
+const rod = (a, b, c, r = 0.06) => { const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), m = cy(r, r, A.distanceTo(B), c); m.position.copy(A).lerp(B, 0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize()); return m; };
+const pin = (c, x, z) => { const g = new THREE.Group(); const k = cy(0.22, 0.02, 0.5, c, 0, 0.25, 0, 16); g.add(k, sp(0.22, c, 0, 0.6, 0)); g.position.set(x, 0.68, z); return g; };
+const B = {   // cada componente tem a forma do que faz; y=0.5 é o topo do pedestal
+  api: g => { g.add(bx(0.42, 2.1, 0.42, K.w, -1.15, 1.55, 0), bx(0.42, 2.1, 0.42, K.w, 1.15, 1.55, 0), bx(2.9, 0.4, 0.6, K.ink, 0, 2.8, 0));
+    const arm = bx(2.0, 0.16, 0.16, K.sal, -0.1, 1.35, 0.1); arm.rotation.z = 0.12; g.add(arm, sp(0.2, K.mint, -0.5, 0.75, 1.2), sp(0.2, K.mint, 0.3, 0.75, 1.35), sp(0.2, K.gr, 0, 0.75, -1.2)); return 3.1; },
+  ing: g => { g.add(cy(1.0, 0.28, 1.1, K.w, -0.8, 2.2, 0), cy(0.28, 0.28, 0.55, K.w, -0.8, 1.4, 0), bx(3.0, 0.22, 0.9, K.ink, 0.2, 0.75, 0), cy(0.2, 0.2, 0.9, K.gr, -1.2, 0.75, 0).rotateX(Math.PI / 2), cy(0.2, 0.2, 0.9, K.gr, 1.6, 0.75, 0).rotateX(Math.PI / 2));
+    for (let i = 0; i < 4; i++) { const b = sp(0.19, K.mint, 0, 1.05, 0); g.add(b); belt.push({ b, o: i / 4 }); } return 2.9; },
+  idx: g => { [[0, 0], [1, 0], [-1, 0], [0.5, 0.87], [-0.5, 0.87], [0.5, -0.87], [-0.5, -0.87]].forEach(([q, r], i) => { const h = cy(0.62, 0.62, i ? 0.25 : 0.45, i ? K.w : K.mint, q * 1.14, i ? 0.63 : 0.73, r * 1.14, 6); g.add(h); });
+    g.add(bx(0.4, 0.4, 0.4, K.ink, 0.25, 1.15, 0), sp(0.2, K.g, 0.85, 0.95, 0.1), sp(0.2, K.y, -0.5, 1.15, 0.2), sp(0.16, K.gr, -0.6, 0.92, -1.0), sp(0.16, K.gr, 1.1, 0.92, 0.9)); return 1.5; },
+  sch: g => { const f = new THREE.Group(); f.position.set(0, 1.95, 0); f.rotation.x = -0.35;
+    f.add(cy(1.35, 1.35, 0.3, K.g).rotateX(Math.PI / 2), cy(1.15, 1.15, 0.34, K.w).rotateX(Math.PI / 2));
+    for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2; f.add(bx(0.07, i % 3 ? 0.14 : 0.26, 0.04, K.ink, Math.sin(a) * 0.95, Math.cos(a) * 0.95, 0.19, 0.01).rotateZ(-a)); }
+    const hand = new THREE.Group(); hand.add(bx(0.09, 0.9, 0.05, K.sal, 0, 0.4, 0.22, 0.02)); f.add(hand, bx(0.11, 0.55, 0.05, K.ink, 0.12, 0.2, 0.2, 0.02).rotateZ(-0.5), sp(0.1, K.y, 0, 0, 0.22)); spin.push(hand);
+    g.add(f, bx(0.5, 0.5, 0.5, K.ink, 0, 0.75, 0.1)); return 3.3; },
+  eta: g => { g.add(bx(3.0, 0.16, 2.6, K.pale, 0, 0.6, 0), bx(0.3, 0.06, 1.5, K.gr, -0.8, 0.7, 0.35, 0.02), bx(1.9, 0.06, 0.3, K.gr, 0, 0.7, -0.4, 0.02), bx(0.3, 0.06, 0.9, K.gr, 0.8, 0.7, -0.85, 0.02),
+    bx(0.55, 0.3, 0.55, K.w, 0.5, 0.82, 0.6), bx(0.5, 0.42, 0.5, K.w, -0.1, 0.88, -1.0), pin(K.g, -0.8, 1.0), pin(K.sal, 0.8, -1.15)); return 1.6; },
+  cst: g => { const H = [[0.3, 0.5, 0.3, 0.4], [0.6, 0.3, 0.5, 1.7], [0.3, 0.7, 0.3, 0.5], [0.5, 0.3, 0.6, 0.3]];
+    H.forEach((row, i) => row.forEach((h, j) => g.add(bx(0.56, h, 0.56, h > 1 ? K.sal : h > 0.45 ? K.mint : K.w, (j - 1.5) * 0.68, 0.5 + h / 2, (i - 1.5) * 0.68, 0.05)))); return 2.4; },
+  mat: g => { const L = [-1, 0, 1].map(x => [x, 1.0, 1.0]), R = [-1, 0, 1].map(x => [x, 1.9, -1.0]);
+    L.forEach(p => g.add(sp(0.3, K.g, ...p), cy(0.06, 0.06, 0.5, K.gr, p[0], 0.75, p[2]))); R.forEach(p => g.add(sp(0.3, K.y, ...p), cy(0.06, 0.06, 1.4, K.gr, p[0], 1.2, p[2])));
+    g.add(rod(L[0], R[1], K.g, 0.07), rod(L[1], R[0], K.g, 0.07), rod(L[2], R[2], K.g, 0.07), rod(L[0], R[0], K.gr, 0.03), rod(L[1], R[1], K.gr, 0.03)); return 2.5; },
+  off: g => { const f = new THREE.Group(); f.position.set(0, 1.9, 0); f.rotation.x = -0.3;
+    f.add(bx(1.5, 2.6, 0.2, K.ink, 0, 0, 0, 0.09), bx(1.26, 2.2, 0.04, K.w, 0, 0.03, 0.11, 0.02), bx(0.9, 0.5, 0.04, K.pale, 0, 0.6, 0.14, 0.02),
+      cy(0.26, 0.26, 0.08, K.g, -0.3, -0.55, 0.14).rotateX(Math.PI / 2), cy(0.26, 0.26, 0.08, K.sal, 0.3, -0.55, 0.14).rotateX(Math.PI / 2)); g.add(f); return 3.5; },
+  pg: g => { [0, 1, 2].forEach(i => g.add(cy(1.2, 1.2, 0.55, K.y, 0, 0.82 + i * 0.7, 0), cy(1.22, 1.22, 0.1, K.w, 0, 1.15 + i * 0.7, 0))); return 2.9; },
+  evt: g => { g.add(bx(2.6, 0.3, 1.8, K.ink, 0, 0.65, 0), bx(2.3, 0.5, 0.1, K.ink, 0, 0.95, -0.85));
+    [0, 1, 2].forEach(i => g.add(bx(1.9, 0.09, 1.2, K.w, (i - 1) * 0.08, 0.86 + i * 0.12, 0.05, 0.02).rotateY((i - 1) * 0.12)));
+    const fly = bx(1.5, 0.09, 1.0, K.w, 0.6, 1.9, 0.5, 0.02); fly.rotation.set(0.3, 0.4, -0.35); const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.6, 4), mat(K.y)); arrow.position.set(-1.25, 1.9, 0.5); arrow.rotation.z = Math.PI / 2; g.add(fly, arrow, bx(0.9, 0.12, 0.12, K.y, -0.6, 1.9, 0.5)); return 2.5; },
+  sim: g => { g.add(bx(2.8, 0.16, 2.2, K.pale, 0, 0.6, 0.2), bx(0.4, 0.3, 0.4, K.g, -0.8, 0.83, 0.5), bx(0.4, 0.45, 0.4, K.g, 0, 0.9, 0.2), bx(0.4, 0.35, 0.4, K.y, 0.8, 0.85, 0.6), bx(0.4, 0.3, 0.4, K.w, -0.3, 0.83, 0.9));
+    const play = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.22, 3), mat(K.g)); play.rotation.set(Math.PI / 2, 0, 0); play.rotateY(Math.PI / 2); play.position.set(0, 2.2, -0.6);
+    g.add(cy(1.05, 1.05, 0.12, K.w, 0, 2.2, -0.68).rotateX(Math.PI / 2), play, bx(0.14, 0.9, 0.14, K.ink, 0, 1.1, -0.68)); return 3.4; },
+  obs: g => { const f = new THREE.Group(); f.position.set(0, 2.0, 0); f.rotation.x = -0.18;
+    f.add(bx(3.0, 2.0, 0.16, K.ink, 0, 0, 0, 0.08), bx(2.7, 1.7, 0.03, '#222a33', 0, 0, 0.09, 0.02));
+    [0.5, 0.9, 0.6, 1.2, 0.8].forEach((h, i) => f.add(bx(0.26, h, 0.06, i === 3 ? K.sal : K.mint, -1.0 + i * 0.36, -0.75 + h / 2, 0.12, 0.02)));
+    f.add(cy(0.36, 0.36, 0.06, K.y, 0.95, 0.35, 0.12).rotateX(Math.PI / 2), bx(0.06, 0.3, 0.04, K.ink, 0.95, 0.42, 0.16, 0.01).rotateZ(-0.6));
+    g.add(f, bx(0.3, 0.6, 0.3, K.ink, 0, 0.8, -0.1), bx(1.4, 0.12, 0.8, K.ink, 0, 0.56, -0.1)); return 3.4; },
+  qa: g => { const f = new THREE.Group(); f.position.set(0, 1.95, 0); f.rotation.x = -0.32;
+    f.add(bx(2.1, 2.7, 0.14, K.w, 0, 0, 0, 0.07), bx(0.9, 0.3, 0.2, K.ink, 0, 1.3, 0.05));
+    [0.6, 0, -0.6].forEach((y, i) => f.add(bx(0.32, 0.32, 0.06, i < 2 ? K.g : K.gr, -0.65, y, 0.09, 0.04), bx(1.0, 0.1, 0.04, K.gr, 0.25, y, 0.09, 0.02))); g.add(f); return 3.5; },
+};
+S.forEach(s => {
+  const g = new THREE.Group(); g.position.set(s.p[0], 0, s.p[1]); g.userData.id = s.id;
+  const ped = bx(4.1, 0.5, 3.7, G[s.g], 0, 0.25, 0, 0.2); s.ped = ped; g.add(ped);
+  s.top = B[s.id](g); g.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.userData.id = s.id; } });
+  scene.add(g); meshes.push(g); s.mesh = g;
+  const b = document.createElement('button'); b.className = 'lb'; b.textContent = s.n; b.onclick = () => select(s.id); labels.appendChild(b); s.label = b;
+});
+// ligações e pacotes
+const edges = [];
+S.forEach(s => s.to.forEach(tid => {
+  if (s.id === 'api' && tid === 'off') return;
+  const t = byId[tid], back = s.id === 'off' && tid === 'sch';
+  const a = new THREE.Vector3(s.p[0] + (back ? -1.1 : 0), 0.12, s.p[1]), b = new THREE.Vector3(t.p[0] + (back ? -1.1 : 0), 0.12, t.p[1]);
+  const len = a.distanceTo(b), bar = new THREE.Mesh(new THREE.BoxGeometry(back ? 0.16 : 0.34, 0.1, len), mat(back ? '#e8735a' : '#c9ccd2'));
+  bar.position.copy(a).lerp(b, 0.5); bar.lookAt(b); bar.receiveShadow = true; scene.add(bar);
+  const dots = [0, 0.5].map(o => { const p = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), mat(back ? '#e8735a' : G[s.g] === '#ffffff' ? '#5f6876' : G[s.g])); p.castShadow = true; scene.add(p); return { p, o }; });
+  edges.push({ a, b, dots, from: s.id, to: tid, bar });
+}));
+
+let current = 'api';
+const order = S.map(s => s.id);
+function link(el, ids, none) { el.textContent = ''; if (!ids.length) { el.textContent = none; return; }
+  ids.forEach(id => { const b = document.createElement('button'); b.textContent = byId[id].n; b.onclick = () => select(id); el.appendChild(b); }); }
+function select(id, fly = true) {
+  current = id; const s = byId[id], i = order.indexOf(id);
+  document.getElementById('step').textContent = `ETAPA ${String(i + 1).padStart(2, '0')} DE ${S.length}`;
+  document.getElementById('name').textContent = s.n; document.getElementById('what').textContent = s.what;
+  document.getElementById('chips').replaceChildren(...s.chips.map(c => Object.assign(document.createElement('span'), { textContent: c })));
+  document.getElementById('techs').replaceChildren(...s.t.map(c => Object.assign(document.createElement('li'), { textContent: c })));
+  link(document.getElementById('from'), s.from, s.id === 'api' ? 'Lojas e apps de entregador' : s.id === 'eta' ? 'Mapa ou matriz externa' : 'Todas as etapas');
+  link(document.getElementById('to'), s.to, s.id === 'sim' ? 'Você: relatório comparando políticas' : 'Painéis e quem mantém o projeto');
+  const near = new Set([id, ...s.to, ...s.from]);
+  S.forEach(o => { o.label.classList.toggle('on', o.id === id); o.label.classList.toggle('dim', !near.has(o.id)); o.lift = o.id === id ? 0.6 : 0; });
+  if (fly) flyTo = new THREE.Vector3(s.p[0] * 0.22 + 2.0, 0, s.p[1] * 0.22 + 0.5);
+}
+let flyTo = null;
+document.getElementById('next').onclick = () => select(order[(order.indexOf(current) + 1) % order.length]);
+document.getElementById('prev').onclick = () => select(order[(order.indexOf(current) - 1 + order.length) % order.length]);
+addEventListener('keydown', e => { if (e.key === 'ArrowRight') document.getElementById('next').click(); if (e.key === 'ArrowLeft') document.getElementById('prev').click(); });
+// clique no bloco (sem confundir com arrastar)
+const ray = new THREE.Raycaster(); let down = null;
+renderer.domElement.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+renderer.domElement.addEventListener('pointerup', e => { if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+  const r = renderer.domElement.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), camera);
+  const hit = ray.intersectObjects(meshes, true)[0]; if (hit) select(hit.object.userData.id); });
+
+function theme() { const d = dark.matches; S.forEach(s => { if (s.g === 'cross') s.ped.material.color.set(d ? '#74839a' : '#3b4656'); }); scene.background = new THREE.Color(d ? '#17191c' : '#f3f2ed'); ground.material.color.set(d ? '#17191c' : '#f3f2ed'); base.material.color.set(d ? '#2a2f36' : '#e9e7df'); hemi.intensity = d ? 1.0 : 1.5; }
+dark.addEventListener('change', theme); theme();
+function size() { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.fov = w < 700 ? 46 : 34; camera.updateProjectionMatrix(); }
+new ResizeObserver(size).observe(stage); size();
+const v = new THREE.Vector3();
+function frame(ms) {
+  const t = ms / 1000;
+  if (flyTo) { ctl.target.lerp(flyTo, 0.08); if (ctl.target.distanceTo(flyTo) < 0.05) flyTo = null; }
+  ctl.update();
+  edges.forEach(e => { const live = e.from === current || e.to === current;
+    e.dots.forEach(({ p, o }) => { const k = still ? 0.5 + o * 0.3 : (t * (live ? 0.55 : 0.3) + o) % 1; p.position.copy(e.a).lerp(e.b, k); p.position.y = 0.45; p.scale.setScalar(live ? 1.5 : 0.95); }); });
+  S.forEach(s => { s.mesh.position.y += ((s.lift || 0) - s.mesh.position.y) * (still ? 1 : 0.15); });
+  if (!still) { spin.forEach(h => h.rotation.z = -t * 1.6); belt.forEach(({ b, o }) => { const k = (t * 0.35 + o) % 1; b.position.set(-0.8 + k * 2.4, k < 0.08 ? 1.6 - k * 7 : 1.05, 0); }); }
+  renderer.render(scene, camera);
+  const w = stage.clientWidth, h = stage.clientHeight;
+  S.forEach(s => { v.set(s.p[0], s.top + 0.45 + (s.lift || 0), s.p[1]).project(camera); s.label.style.left = (v.x + 1) / 2 * w + 'px'; s.label.style.top = (1 - v.y) / 2 * h + 'px'; s.label.style.display = v.z < 1 ? '' : 'none'; });
+  requestAnimationFrame(frame);
+}
+select('api', false); requestAnimationFrame(frame); window.__ready = true;
+</script>
+</body>
+</html>
