@@ -51,7 +51,7 @@ public sealed class StandbyTests(PostgresFixture database) : IClassFixture<Postg
         Task holding = engineLock.HoldAsync(stop.Token);
 
         await KillHolderAsync();
-        while (await CountHoldersAsync() == 0)
+        while (await CountAsync("granted") == 0)
         {
             await Task.Delay(100, Token);
         }
@@ -69,24 +69,37 @@ public sealed class StandbyTests(PostgresFixture database) : IClassFixture<Postg
         Task holding = first.HoldAsync(Token);
 
         bool waited = false;
+        using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(Token);
         await using var second = new EngineLock(database.DataSource, TimeProvider.System);
-        Task acquiring = second.AcquireAsync(reason => waited = reason is null, Token);
-        await Task.Delay(200, Token);
+        Task acquiring = second.AcquireAsync(
+            reason =>
+            {
+                waited = reason is null;
+                giveUp.Cancel();
+            },
+            giveUp.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => acquiring);
         Assert.True(waited);
 
-        // The second asks every second and the first only notices after two, so kill until it wins.
-        while (!acquiring.IsCompleted)
+        // Somebody already in the queue of the server: when the first one falls, nobody else can win.
+        await using NpgsqlConnection successor = await database.DataSource.OpenConnectionAsync(Token);
+        await using var take = new NpgsqlCommand(
+            """
+            SELECT pg_advisory_lock((classid::bigint << 32) | objid::bigint)
+            FROM pg_locks WHERE locktype = 'advisory' AND granted
+            """,
+            successor);
+        Task taking = take.ExecuteNonQueryAsync(Token);
+        while (await CountAsync("NOT granted") == 0)
         {
-            await KillHolderAsync();
-            await Task.WhenAny(acquiring, Task.Delay(1100, Token));
+            await Task.Delay(50, Token);
         }
 
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task secondHolding = second.HoldAsync(stop.Token);
-        await holding.WaitAsync(TimeSpan.FromSeconds(30), Token);
-        Assert.False(secondHolding.IsCompleted);
-        await stop.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondHolding);
+        await KillHolderAsync();
+        await taking;
+
+        await holding.WaitAsync(TimeSpan.FromSeconds(40), Token);
+        Assert.Equal(1, await CountAsync("granted"));
     }
 
     [Fact]
@@ -108,10 +121,10 @@ public sealed class StandbyTests(PostgresFixture database) : IClassFixture<Postg
     private Task KillHolderAsync() => database.ExecuteAsync(
         "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted");
 
-    private async Task<long> CountHoldersAsync()
+    private async Task<long> CountAsync(string state)
     {
         await using NpgsqlCommand command = database.DataSource.CreateCommand(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted");
+            $"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND {state}");
         return (long)(await command.ExecuteScalarAsync(Token))!;
     }
 }
