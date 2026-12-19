@@ -72,7 +72,7 @@
     {
       "type": "timeseries",
       "title": "Bytes alocados por decisão",
-      "description": "Trajetos + matching. Depois do aquecimento tem de ser zero.",
+      "description": "Trajetos + matching. Um tamanho novo de rodada aloca o buffer uma vez; depois tem de ser zero.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -335,6 +335,54 @@
         }
       ],
       "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "Posições por segundo",
+      "description": "Por resultado. Muitas em outside_validity: relógio errado no celular ou no servidor.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (result) (rate(dispatch_positions_total[$__rate_interval]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "id": 7
     }
   ]
 }

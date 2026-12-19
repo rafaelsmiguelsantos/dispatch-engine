@@ -30,7 +30,7 @@ internal static class EngineHost
         services.AddSingleton(rounds);
         services.AddSingleton(offers);
         services.AddSingleton(new PositionStoreOptions());
-        services.AddSingleton<IPositionStore, H3PositionStore>();
+        services.AddSingleton<H3PositionStore>();
         services.AddSingleton<ITravelTimeProvider>(new StraightLineTravelTimeProvider());
         services.AddSingleton<LoggingRoundListener>();
         services.AddSingleton(new PendingOrders(PendingOrdersCapacity));
@@ -74,12 +74,12 @@ internal static class EngineHost
         if (builder.Configuration["Events:File"] is { Length: > 0 } eventsFile)
         {
             services.AddSingleton(_ => new JsonLinesEventPublisher(eventsFile));
-            services.AddDispatchTelemetry<LoggingRoundListener, JsonLinesEventPublisher>(builder.Configuration);
+            services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, JsonLinesEventPublisher>(builder.Configuration);
         }
         else
         {
             services.AddSingleton<LoggingEventPublisher>();
-            services.AddDispatchTelemetry<LoggingRoundListener, LoggingEventPublisher>(builder.Configuration);
+            services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, LoggingEventPublisher>(builder.Configuration);
         }
 
         services.AddHostedService<StateRecovery>();

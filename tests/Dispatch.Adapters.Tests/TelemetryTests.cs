@@ -22,9 +22,9 @@ public sealed class TelemetryTests : IDisposable
             .AddMetrics()
             .AddSingleton(_sink)
             .AddSingleton(new PendingOrders(capacity: 10))
-            .AddSingleton<IPositionStore>(new H3PositionStore(TimeProvider.System, new PositionStoreOptions { Capacity = 10 }))
+            .AddSingleton(new H3PositionStore(TimeProvider.System, new PositionStoreOptions { Capacity = 10 }))
             .AddSingleton(provider => new PositionIngestion(provider.GetRequiredService<IPositionStore>(), capacity: 10))
-            .AddDispatchTelemetry<FakeSink, FakeSink>(new ConfigurationBuilder().Build())
+            .AddDispatchTelemetry<H3PositionStore, FakeSink, FakeSink>(new ConfigurationBuilder().Build())
             .BuildServiceProvider();
         IMeterFactory factory = _services.GetRequiredService<IMeterFactory>();
 
@@ -95,6 +95,22 @@ public sealed class TelemetryTests : IDisposable
         Assert.Equal(
             (1, 1, 2),
             (_totals["dispatch.orders.pending"], _totals["dispatch.couriers.located"], _totals["dispatch.positions.queued"]));
+    }
+
+    [Fact]
+    public void Positions_are_counted_by_what_became_of_them()
+    {
+        IPositionStore positions = _services.GetRequiredService<IPositionStore>();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var update = new PositionUpdate(new CourierId(1), 1, 1, default, now);
+        positions.Apply(update);
+        positions.Apply(update);
+        positions.Apply(update with { Sequence = 2, MeasuredAt = now.AddMinutes(1) });
+
+        Assert.Equal((1, 1, 1), (
+            _totals["dispatch.positions accepted"],
+            _totals["dispatch.positions stale"],
+            _totals["dispatch.positions outside_validity"]));
     }
 
     private static DispatchEvent NewEvent(OfferStatus status) =>

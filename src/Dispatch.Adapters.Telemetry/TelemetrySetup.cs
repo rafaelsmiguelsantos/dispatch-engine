@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Dispatch.Application;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,15 +10,18 @@ namespace Dispatch.Adapters.Telemetry;
 public static class TelemetrySetup
 {
     /// <summary>
-    /// Measures the rounds and the events around the given listener and publisher. Nothing leaves the
-    /// process unless the standard OTEL_EXPORTER_OTLP_ENDPOINT says where to.
+    /// Measures positions, rounds and events around the given implementations. Nothing leaves the process
+    /// unless the standard OTEL_EXPORTER_OTLP_ENDPOINT says where to.
     /// </summary>
-    public static IServiceCollection AddDispatchTelemetry<TListener, TPublisher>(
+    public static IServiceCollection AddDispatchTelemetry<TPositions, TListener, TPublisher>(
         this IServiceCollection services, IConfiguration configuration)
+        where TPositions : class, IPositionStore
         where TListener : class, IRoundListener
         where TPublisher : class, IEventPublisher
     {
         services.AddSingleton<EngineMetrics>();
+        services.AddSingleton<IPositionStore>(provider => new MeteredPositionStore(
+            provider.GetRequiredService<TPositions>(), provider.GetRequiredService<IMeterFactory>()));
         services.AddSingleton<IRoundListener>(provider => new MeteredRoundListener(
             provider.GetRequiredService<TListener>(), provider.GetRequiredService<EngineMetrics>()));
         services.AddSingleton<IEventPublisher>(provider => new MeteredEventPublisher(
