@@ -57,8 +57,13 @@ public sealed class RoundSchedulerTests
     [Fact]
     public async Task Allocation_is_unknown_when_the_round_waits_for_travel_times()
     {
-        var engine = new EngineFixture(new StubTravelTimes([60], before: async _ => await Task.Yield()));
-        await engine.OfferAsync(order: 10, courier: 1);
+        var answer = new TaskCompletionSource();
+        var engine = new EngineFixture(new StubTravelTimes([60], before: _ => answer.Task));
+        engine.SeeCourier(1);
+        await engine.PlaceAsync(10);
+        ValueTask<int> round = engine.Scheduler.RunRoundAsync(Token);
+        answer.SetResult();
+        Assert.Equal(1, await round);
 
         Assert.Null(engine.Listener.Last.DecisionAllocatedBytes);
     }
