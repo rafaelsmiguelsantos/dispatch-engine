@@ -1,5 +1,7 @@
 # Dispatch Engine
 
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
 Dados pedidos, entregadores e minutos de trajeto, este motor decide **quem leva qual pedido**
 para que a comida pronta espere o mínimo possível. Escrito em C# / .NET 11, com latência
 previsível e **0 B alocados no heap** por rodada depois do aquecimento.
@@ -53,12 +55,21 @@ Use `-c Release`: em Debug o compilador gera a máquina de estados do `async` co
 aloca, e os testes de alocação zero são pulados. Os testes de integração sobem um PostgreSQL
 descartável no Docker; sem Docker são pulados, e com a variável `CI` definida falham.
 
-### Com PostgreSQL
+### Tudo de uma vez, com Docker
+
+```
+docker compose up -d --wait --build
+```
+
+Sobe o motor, o PostgreSQL, o Prometheus e o Grafana, com o painel já pronto em
+<http://localhost:3000>. O `curl` acima funciona do mesmo jeito. As portas só abrem em `localhost`.
+
+### Só o PostgreSQL
 
 Por padrão o motor guarda tudo em memória. Para usar o banco, suba-o e informe a conexão:
 
 ```
-docker compose up -d --wait
+docker compose up -d --wait postgres
 $env:ConnectionStrings__Dispatch = "Host=localhost;Username=dispatch;Password=dispatch;Database=dispatch"
 dotnet run --project src/Dispatch.Host
 ```
@@ -171,6 +182,9 @@ Sem banco, pedidos e ofertas se perdem quando o processo para.
 - Não há cancelamento de pedido nem de atribuição.
 - Se a conexão com o banco cair no instante do aceite e o celular não repetir a chamada, o motor
   continua tentando ofertar um pedido que já tem dono. O banco recusa todas as vezes, e reiniciar resolve.
+- O motor confia no relógio. Uma posição datada mais de 5 s no futuro, ou com mais de 30 s, é descartada.
+  Se os entregadores sumirem, veja no painel as posições `outside_validity`: é hora errada no celular ou
+  no servidor.
 - A tabela `outbox` e o arquivo de eventos só crescem: ainda não há limpeza nem rotação.
 
 ## O matching compensa?
@@ -219,12 +233,13 @@ primeiro evento diferente.
 
 ## Arquitetura
 
-Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma referência apontar para fora.
+Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma referência apontar para fora. O fluxo
+e a regra de persistência, em uma página: [docs/architecture.md](docs/architecture.md).
 
 | Projeto | Papel | Estado |
 |---|---|---|
 | `Dispatch.Domain` | Custo, guloso, húngaro, estados da oferta. Só a biblioteca base do .NET | pronto |
-| `Dispatch.Application` | Rodada, agendador, ingestão, ofertas, outbox e portas | pronto até o marco 4 |
+| `Dispatch.Application` | Rodada, agendador, ingestão, ofertas, outbox e portas | pronto |
 | `Dispatch.Adapters.InMemory` | Índice espacial em H3; ofertas e outbox em memória | pronto |
 | `Dispatch.Adapters.Postgres` | Pedidos, ofertas, outbox e migrações | pronto |
 | `Dispatch.Adapters.TravelTime` | Matriz informada e linha reta | pronto |
@@ -232,7 +247,27 @@ Hexagonal: adaptadores → aplicação → domínio. Um teste falha se uma refer
 | `Dispatch.Adapters.JsonLines` | Eventos em arquivo: escrita e leitura | pronto |
 | `Dispatch.Simulator` | Cenário do artigo, comparação, gravação e reexecução | pronto |
 | `Dispatch.Adapters.Api` | HTTP, gRPC, validação e limite de taxa | pronto |
-| `Dispatch.Adapters.Telemetry` | Métricas | só o esqueleto |
+| `Dispatch.Adapters.Telemetry` | Métricas com OpenTelemetry | pronto |
+
+## Observabilidade
+
+O motor mede por OpenTelemetry e só envia se `OTEL_EXPORTER_OTLP_ENDPOINT` estiver definido, como faz o
+`compose.yaml`. O Prometheus recebe direto, sem coletor no meio.
+
+![Painel do Grafana com uma carga sintética](docs/dashboard.png)
+
+| Métrica | O que diz |
+|---|---|
+| `dispatch.round.duration`, `dispatch.decision.duration` | Duração da rodada inteira e só da decisão |
+| `dispatch.decision.allocated`, `dispatch.decision.measured` | Bytes alocados e rodadas medidas. A divisão dá bytes por rodada |
+| `dispatch.pairs.food_wait`, `dispatch.pairs.courier_wait`, `dispatch.pairs` | Espera **prevista** da comida e do entregador, e pares escolhidos |
+| `dispatch.offers` | Ofertas por estado. Daí sai a taxa de aceite |
+| `dispatch.positions` | Posições por resultado: aceitas, velhas, fora da validade |
+| `dispatch.orders.pending`, `dispatch.couriers.located`, `dispatch.positions.queued` | O que o motor tem agora |
+| `dispatch.round.failures` | Rodadas abandonadas |
+
+Um tamanho novo de rodada aloca o buffer uma vez, e o pool o guarda. Por isso a linha de bytes alocados
+tem picos no começo e depois fica em zero.
 
 ## Memória e desempenho
 
@@ -257,6 +292,12 @@ com o cubo do tamanho. Para repetir:
 
 ```
 dotnet run -c Release --project benchmarks/Dispatch.Benchmarks -- --filter "*" --inProcess --warmupCount 5 --iterationCount 10
+```
+
+Para conferir só a alocação, em segundos (o CI faz o mesmo e falha se algo alocar):
+
+```
+dotnet run -c Release --project benchmarks/Dispatch.Benchmarks -- --check-allocation
 ```
 
 Escolhas que levam a 0 B:
@@ -299,6 +340,11 @@ dotnet-gcdump collect --process-id <PID>
 - Dados reais de pessoas.
 - Agrupar dois pedidos na mesma rota.
 - Várias instâncias compartilhando estado.
+
+## Como contribuir
+
+Veja o [CONTRIBUTING](CONTRIBUTING.md), com ideias para uma primeira contribuição, e o
+[changelog](CHANGELOG.md).
 
 ## Licença
 
