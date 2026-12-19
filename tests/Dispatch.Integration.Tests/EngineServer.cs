@@ -28,13 +28,15 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
 
     private readonly string? _connectionString;
     private readonly string? _eventsFile;
+    private readonly string? _otlpEndpoint;
     private readonly OfferOptions _offers;
     private readonly ApiOptions _api;
     private readonly GrpcChannel _channel;
 
     public EngineServer(
-        string? connectionString = null, OfferOptions? offers = null, ApiOptions? api = null, string? eventsFile = null)
+        string? connectionString = null, OfferOptions? offers = null, ApiOptions? api = null, string? eventsFile = null, string? otlpEndpoint = null)
     {
+        _otlpEndpoint = otlpEndpoint;
         _eventsFile = eventsFile;
         _connectionString = connectionString;
         _offers = offers ?? new OfferOptions();
@@ -124,6 +126,8 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
         builder.UseSetting("Kestrel:Endpoints:Grpc:Url", "http://127.0.0.1:0");
         builder.UseSetting("ConnectionStrings:Dispatch", _connectionString ?? "");
         builder.UseSetting("Events:File", _eventsFile ?? "");
+        builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", _otlpEndpoint ?? "");
+        builder.UseSetting("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton(new RoundOptions { Interval = TimeSpan.FromMilliseconds(50) });

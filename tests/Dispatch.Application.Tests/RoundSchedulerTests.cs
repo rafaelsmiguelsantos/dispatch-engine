@@ -37,6 +37,33 @@ public sealed class RoundSchedulerTests
     }
 
     [Fact]
+    public async Task Round_reports_how_long_it_took_and_what_it_allocated()
+    {
+        // The stub moves the clock, as if answering took 300 ms.
+        EngineFixture engine = null!;
+        engine = new EngineFixture(new StubTravelTimes([60], before: _ =>
+        {
+            engine.Clock.Advance(TimeSpan.FromMilliseconds(300));
+            return Task.CompletedTask;
+        }));
+        await engine.OfferAsync(order: 10, courier: 1);
+
+        RoundReport report = engine.Listener.Last;
+        Assert.Equal((1, 1), (report.Offered, report.Summary.AssignedOrders));
+        Assert.Equal((300, 300), (report.DecisionDuration.TotalMilliseconds, report.Duration.TotalMilliseconds));
+        Assert.NotNull(report.DecisionAllocatedBytes);
+    }
+
+    [Fact]
+    public async Task Allocation_is_unknown_when_the_round_waits_for_travel_times()
+    {
+        var engine = new EngineFixture(new StubTravelTimes([60], before: async _ => await Task.Yield()));
+        await engine.OfferAsync(order: 10, courier: 1);
+
+        Assert.Null(engine.Listener.Last.DecisionAllocatedBytes);
+    }
+
+    [Fact]
     public async Task Silent_courier_gets_nothing()
     {
         EngineFixture engine = Create(travel: [60]);

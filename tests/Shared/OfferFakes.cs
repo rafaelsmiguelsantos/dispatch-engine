@@ -10,7 +10,13 @@ internal sealed class RecordingListener : IRoundListener
 
     public int Offered { get; private set; }
 
-    public void RoundDecided(in AssignmentSummary summary, int offered) => Offered += offered;
+    public RoundReport Last { get; private set; }
+
+    public void RoundDecided(in RoundReport report)
+    {
+        Offered += report.Offered;
+        Last = report;
+    }
 
     public void RoundFailed(Exception exception) => Failures.Enqueue(exception);
 }

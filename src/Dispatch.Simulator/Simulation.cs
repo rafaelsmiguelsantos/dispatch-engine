@@ -117,7 +117,7 @@ internal sealed class Simulation : IEventPublisher, IRoundListener
         }
     }
 
-    public void RoundDecided(in AssignmentSummary summary, int offered)
+    public void RoundDecided(in RoundReport report)
     {
         // The report looks at what really happened, not at what each round expected.
     }

@@ -5,6 +5,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
@@ -12,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Dispatch.Adapters.InMemory/Dispatch.Adapters.InMemory.csproj" />
     <ProjectReference Include="../../src/Dispatch.Adapters.JsonLines/Dispatch.Adapters.JsonLines.csproj" />
+    <ProjectReference Include="../../src/Dispatch.Adapters.Telemetry/Dispatch.Adapters.Telemetry.csproj" />
     <ProjectReference Include="../../src/Dispatch.Adapters.TravelTime/Dispatch.Adapters.TravelTime.csproj" />
   </ItemGroup>
 

@@ -57,6 +57,7 @@ public sealed class RoundScheduler
     /// <summary>Runs a single round. Not reentrant. Returns how many offers it created.</summary>
     public async ValueTask<int> RunRoundAsync(CancellationToken cancellationToken)
     {
+        long start = _clock.GetTimestamp();
         _positions.RemoveExpired();
 
         DateTimeOffset now = _clock.GetUtcNow();
@@ -72,7 +73,7 @@ public sealed class RoundScheduler
             return 0;
         }
 
-        AssignmentSummary summary = await DecideAsync(orders, couriers, cancellationToken).ConfigureAwait(false);
+        Decision decision = await DecideAsync(orders, couriers, cancellationToken).ConfigureAwait(false);
         int decided = CollectDecisions(orders);
         if (decided == 0)
         {
@@ -80,11 +81,12 @@ public sealed class RoundScheduler
         }
 
         int offered = await _offers.OfferAsync(_decisions.AsMemory(0, decided), cancellationToken).ConfigureAwait(false);
-        _listener.RoundDecided(summary, offered);
+        _listener.RoundDecided(new RoundReport(
+            decision.Summary, offered, _clock.GetElapsedTime(start), decision.Duration, decision.AllocatedBytes));
         return offered;
     }
 
-    private async ValueTask<AssignmentSummary> DecideAsync(int orders, int couriers, CancellationToken cancellationToken)
+    private async ValueTask<Decision> DecideAsync(int orders, int couriers, CancellationToken cancellationToken)
     {
         // The budget interrupts waiting for travel times. The matcher itself is synchronous and is
         // bounded by MaxOrders and MaxCouriers instead.
@@ -99,9 +101,13 @@ public sealed class RoundScheduler
             _blockedCells.AsMemory(0, blocked));
         try
         {
-            return await _round
-                .RunAsync(_options.Policy, request, _courierByOrder.AsMemory(0, orders), linked.Token)
-                .ConfigureAwait(false);
+            long start = _clock.GetTimestamp();
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            ValueTask<AssignmentSummary> pending =
+                _round.RunAsync(_options.Policy, request, _courierByOrder.AsMemory(0, orders), linked.Token);
+            long? allocated = pending.IsCompleted ? GC.GetAllocatedBytesForCurrentThread() - allocatedBefore : null;
+            AssignmentSummary summary = await pending.ConfigureAwait(false);
+            return new Decision(summary, _clock.GetElapsedTime(start), allocated);
         }
         catch (OperationCanceledException exception)
             when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -124,4 +130,6 @@ public sealed class RoundScheduler
 
         return decided;
     }
+
+    private readonly record struct Decision(AssignmentSummary Summary, TimeSpan Duration, long? AllocatedBytes);
 }
