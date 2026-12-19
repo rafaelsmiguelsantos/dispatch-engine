@@ -35,8 +35,8 @@ O CI roda formatação, build, testes, a verificação de alocação e o build d
 
 ## Boas primeiras contribuições
 
-- Rotação do arquivo de eventos, que hoje só cresce.
-- Limpeza dos eventos já publicados na tabela `outbox`.
+- Deixar o entregador desistir de uma entrega aceita, devolvendo o pedido à rodada.
+- Um teste do provedor OSRM contra um servidor de verdade, com um mapa pequeno.
+- Arquivar pedidos e ofertas antigos, que hoje só crescem.
 - Uma opção do simulador para atrasar a cozinha: hoje a comida fica pronta sempre na hora prevista.
 - Um cliente de demonstração que envie posições e pedidos sintéticos à API, para ver o painel se mexer.
-- Um provedor de tempo de trajeto com OSRM, com timeout e volta para a linha reta se ele cair.

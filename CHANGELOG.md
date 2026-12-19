@@ -16,3 +16,14 @@ Formato do [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Docker Compose com o motor, PostgreSQL, Prometheus e Grafana.
 - CI com testes e verificação de alocação zero.
 - Maquete 3D interativa do desenho da solução.
+- Autenticação por JWT, com papéis de loja e de entregador.
+- Cancelamento de pedido, e consulta de uma oferta depois de uma conexão perdida.
+- Entrega sem notícia vira "não confirmada" e libera o entregador.
+- Tempo de trajeto por ruas com OSRM, com cache, limite de tempo e volta à linha reta.
+- Instância reserva, que assume quando a ativa cai.
+- Relógio que não salta com a hora do sistema, e `sent_at` nas posições.
+- Limpeza do outbox e rotação do arquivo de eventos.
+
+### Mudado
+
+- As respostas a ofertas não levam mais `courierId`: quem responde é o dono do token.
