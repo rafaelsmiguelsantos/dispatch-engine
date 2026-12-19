@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.Text.Json.Serialization;
-using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -23,6 +21,7 @@ public static class ApiSetup
             document.Info.Version = "v1";
             return Task.CompletedTask;
         }));
+        services.AddHealthChecks();
         services.AddValidation();
         services.AddProblemDetails();
         services.ConfigureHttpJsonOptions(options =>
@@ -36,34 +35,7 @@ public static class ApiSetup
         // gRPC streams are exempt: the gRPC layer lifts this limit for them.
         services.AddOptions<KestrelServerOptions>().Configure<ApiOptions>(
             (kestrel, options) => kestrel.Limits.MaxRequestBodySize = options.MaxBodyBytes);
-        services.AddRateLimiter(limiter =>
-        {
-            limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            limiter.OnRejected = (context, _) =>
-            {
-                if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan wait))
-                {
-                    context.HttpContext.Response.Headers.RetryAfter =
-                        Math.Ceiling(wait.TotalSeconds).ToString(CultureInfo.InvariantCulture);
-                }
-
-                return ValueTask.CompletedTask;
-            };
-
-            // One bucket per address. The limiter discards idle buckets on its own.
-            limiter.AddPolicy(nameof(ApiOptions.RequestsPerSecond), context =>
-            {
-                ApiOptions options = context.RequestServices.GetRequiredService<ApiOptions>();
-                return RateLimitPartition.GetTokenBucketLimiter(
-                    context.Connection.RemoteIpAddress,
-                    _ => new TokenBucketRateLimiterOptions
-                    {
-                        TokenLimit = options.Burst,
-                        TokensPerPeriod = options.RequestsPerSecond,
-                        ReplenishmentPeriod = TimeSpan.FromSeconds(1),
-                    });
-            });
-        });
+        services.AddSingleton<RequestLimiter>();
         return services;
     }
 
@@ -71,14 +43,18 @@ public static class ApiSetup
     {
         app.UseExceptionHandler(); // failures leave as problem details, without a stack trace
         app.UseStatusCodePages();
-        app.UseRateLimiter();
+        RequestLimiter limiter = app.Services.GetRequiredService<RequestLimiter>();
+        app.Use(next => context => limiter.InvokeAsync(context, next));
 
         RouteGroupBuilder http = app.MapGroup("")
-            .RequireRateLimiting(nameof(ApiOptions.RequestsPerSecond))
+            .WithMetadata(new RateLimited())
             .ProducesValidationProblem()
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         Endpoints.Map(http);
         app.MapOpenApi();
+
+        // The server only listens after the migrations and the recovery, so answering means ready.
+        app.MapHealthChecks("/health");
 
         // Not rate limited: a stream is a single request, and the bounded queue already holds it back.
         app.MapGrpcService<PositionsService>();
