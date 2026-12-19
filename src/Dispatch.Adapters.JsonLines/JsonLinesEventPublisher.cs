@@ -9,18 +9,23 @@ namespace Dispatch.Adapters.JsonLines;
 /// </summary>
 public sealed class JsonLinesEventPublisher : IEventPublisher, IAsyncDisposable
 {
+    private readonly FileStream _lock;
     private readonly FileStream _file;
 
     public JsonLinesEventPublisher(string path)
     {
-        _file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        // A file of its own says who is writing: on Linux only FileShare.None keeps others out, and on
+        // the events file it would keep the readers out too. It stays behind, empty.
+        _lock = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
+            _file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
             DropUnfinishedLine(_file);
         }
         catch
         {
-            _file.Dispose();
+            _file?.Dispose();
+            _lock.Dispose();
             throw;
         }
     }
@@ -51,7 +56,11 @@ public sealed class JsonLinesEventPublisher : IEventPublisher, IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync() => _file.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _file.DisposeAsync().ConfigureAwait(false);
+        await _lock.DisposeAsync().ConfigureAwait(false);
+    }
 
     /// <summary>
     /// A crash can leave the last line cut short. It was never confirmed to the outbox, so it will be

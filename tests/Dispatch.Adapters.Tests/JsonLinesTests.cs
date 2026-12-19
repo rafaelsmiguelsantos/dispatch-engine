@@ -12,7 +12,11 @@ public sealed class JsonLinesTests : IDisposable
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    public void Dispose() => File.Delete(_path);
+    public void Dispose()
+    {
+        File.Delete(_path);
+        File.Delete(_path + ".lock");
+    }
 
     [Fact]
     public async Task Events_survive_the_round_trip_and_reopening_appends()

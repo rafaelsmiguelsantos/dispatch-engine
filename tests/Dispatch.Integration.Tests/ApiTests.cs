@@ -79,6 +79,7 @@ public sealed class ApiTests
         finally
         {
             File.Delete(path);
+            File.Delete(path + ".lock");
         }
 
         static async Task<int> CountLinesAsync(string path)
