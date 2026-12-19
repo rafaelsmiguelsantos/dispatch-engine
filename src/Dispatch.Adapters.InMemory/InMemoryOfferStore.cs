@@ -244,6 +244,10 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
         return ValueTask.CompletedTask;
     }
 
+    /// <summary>Nothing to do: in memory an event leaves as soon as it is published.</summary>
+    public ValueTask<int> DeletePublishedAsync(DateTimeOffset before, int max, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(0);
+
     private bool IsOpen(OrderId order) =>
         !_orders[order].Cancelled
         && (!_offerByOrder.TryGetValue(order, out OfferId id) || _offers[id].Status == OfferStatus.Pending);

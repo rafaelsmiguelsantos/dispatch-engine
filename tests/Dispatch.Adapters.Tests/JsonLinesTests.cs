@@ -68,6 +68,71 @@ public sealed class JsonLinesTests : IDisposable
         Assert.Throws<IOException>(() => new JsonLinesEventPublisher(_path));
     }
 
+    [Fact]
+    public async Task Full_file_gives_way_to_a_new_one_and_only_the_latest_are_kept()
+    {
+        string folder = Directory.CreateTempSubdirectory("dispatch").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "events.jsonl");
+            string other = Path.Combine(folder, "events.notes.jsonl");
+            await File.WriteAllTextAsync(other, "someone else's", Token);
+
+            for (int run = 0; run < 2; run++) // the numbers go on after a restart
+            {
+                await using var publisher = new JsonLinesEventPublisher(path, new FileRotation(MaxFileBytes: 1, MaxFiles: 2));
+                for (long id = 1; id <= 3; id++)
+                {
+                    await publisher.PublishAsync([NewEvent((run * 3) + id)], Token);
+                }
+            }
+
+            Assert.Equal(
+                ["events.000004.jsonl", "events.000005.jsonl", "events.jsonl", "events.jsonl.lock", "events.notes.jsonl"],
+                Directory.EnumerateFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Assert.Equal([4, 5, 6], (await ReadAsync(Path.Combine(folder, "events.000004.jsonl")))
+                .Concat(await ReadAsync(Path.Combine(folder, "events.000005.jsonl")))
+                .Concat(await ReadAsync(path))
+                .Select(item => item.Id));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Reader_holding_the_file_delays_the_rotation_but_loses_nothing()
+    {
+        string folder = Directory.CreateTempSubdirectory("dispatch").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "events.jsonl");
+            await using (var publisher = new JsonLinesEventPublisher(path, new FileRotation(MaxFileBytes: 1)))
+            {
+                await publisher.PublishAsync([NewEvent(1)], Token);
+                await using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    await publisher.PublishAsync([NewEvent(2)], Token);
+                }
+
+                await publisher.PublishAsync([NewEvent(3)], Token);
+            }
+
+            List<long> ids = [];
+            foreach (string file in Directory.EnumerateFiles(folder, "*.jsonl").Order(StringComparer.Ordinal))
+            {
+                ids.AddRange((await ReadAsync(file)).Select(item => item.Id));
+            }
+
+            Assert.Equal([1, 2, 3], ids);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("{\"id\":1}")]
     [InlineData("null")]
@@ -93,10 +158,12 @@ public sealed class JsonLinesTests : IDisposable
         await publisher.PublishAsync(events, Token);
     }
 
-    private async Task<List<DispatchEvent>> ReadAsync()
+    private Task<List<DispatchEvent>> ReadAsync() => ReadAsync(_path);
+
+    private static async Task<List<DispatchEvent>> ReadAsync(string path)
     {
         List<DispatchEvent> events = [];
-        await foreach (DispatchEvent item in JsonLinesEventReader.ReadAsync(_path, Token))
+        await foreach (DispatchEvent item in JsonLinesEventReader.ReadAsync(path, Token))
         {
             events.Add(item);
         }

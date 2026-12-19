@@ -2,6 +2,7 @@ using Dispatch.Adapters.Postgres;
 using Dispatch.Application;
 using Dispatch.Domain;
 using Dispatch.Tests.Contracts;
+using Dispatch.Tests.Shared;
 using Npgsql;
 using Xunit;
 
@@ -82,6 +83,24 @@ public sealed class PostgresOfferStoreTests(PostgresFixture database)
 
         Task InsertAcceptedAsync(int order, int courier) => database.ExecuteAsync(
             $"INSERT INTO offers VALUES (gen_random_uuid(), {order}, {courier}, now(), 1, 2)");
+    }
+
+    [Fact]
+    public async Task Cleanup_deletes_only_what_was_published_long_ago()
+    {
+        await AddOrdersAsync([.. Enumerable.Range(1, 7).Select(id => (long)id)]);
+        for (long id = 1; id <= 7; id++)
+        {
+            await CreateAsync(id, courier: id);
+        }
+
+        await Log.MarkPublishedAsync(await Log.ReadUnpublishedAsync(5, Token), Now, Token); // 6 and 7 still waiting
+        var options = new EventCleanupOptions { BatchSize = 2 };
+        Assert.Equal(0, await new EventCleanup(Log, new FixedClock(Now + options.Retention), options).RunOnceAsync(Token));
+
+        var cleanup = new EventCleanup(Log, new FixedClock(Now + options.Retention + TimeSpan.FromSeconds(1)), options);
+        Assert.Equal(5, await cleanup.RunOnceAsync(Token));
+        Assert.Equal([6, 7], (await Log.ReadUnpublishedAsync(10, Token)).Select(item => item.Offer.Order.Value));
     }
 
     [Fact]

@@ -1,30 +1,42 @@
+using System.Globalization;
 using System.Text.Json;
 using Dispatch.Application;
 
 namespace Dispatch.Adapters.JsonLines;
 
+/// <summary>When the file is put aside for a new one, and how many old ones are kept.</summary>
+/// <param name="MaxFileBytes">Size that closes a file. It can be exceeded by one batch.</param>
+/// <param name="MaxFiles">Closed files kept. The oldest is deleted to make room.</param>
+public sealed record FileRotation(long MaxFileBytes = 100 * 1024 * 1024, int MaxFiles = 10);
+
 /// <summary>
 /// Appends events to a file, one JSON object per line. Nothing written is ever changed. Other
 /// processes can read the file while it grows, but only one can write to it.
 /// </summary>
+/// <remarks>
+/// With a rotation, "events.jsonl" is always the current file and the closed ones become
+/// "events.000001.jsonl", "events.000002.jsonl" and so on. Without one, the file grows forever.
+/// </remarks>
 public sealed class JsonLinesEventPublisher : IEventPublisher, IAsyncDisposable
 {
     private readonly FileStream _lock;
-    private readonly FileStream _file;
+    private readonly string _path;
+    private readonly FileRotation? _rotation;
+    private FileStream _file;
 
-    public JsonLinesEventPublisher(string path)
+    public JsonLinesEventPublisher(string path, FileRotation? rotation = null)
     {
+        (_path, _rotation) = (Path.GetFullPath(path), rotation);
+
         // A file of its own says who is writing: on Linux only FileShare.None keeps others out, and on
         // the events file it would keep the readers out too. It stays behind, empty.
         _lock = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
-            _file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-            DropUnfinishedLine(_file);
+            _file = Open(_path);
         }
         catch
         {
-            _file?.Dispose();
             _lock.Dispose();
             throw;
         }
@@ -39,6 +51,16 @@ public sealed class JsonLinesEventPublisher : IEventPublisher, IAsyncDisposable
         {
             JsonSerializer.Serialize(batch, EventLine.From(item), EventLine.Json);
             batch.WriteByte((byte)'\n');
+        }
+
+        if (!_file.CanWrite)
+        {
+            _file = Open(_path); // somebody took the file in the middle of the last rotation
+        }
+
+        if (_rotation is not null && _file.Length >= _rotation.MaxFileBytes)
+        {
+            Rotate(_rotation);
         }
 
         long end = _file.Length;
@@ -61,6 +83,66 @@ public sealed class JsonLinesEventPublisher : IEventPublisher, IAsyncDisposable
         await _file.DisposeAsync().ConfigureAwait(false);
         await _lock.DisposeAsync().ConfigureAwait(false);
     }
+
+    private static FileStream Open(string path)
+    {
+        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        try
+        {
+            DropUnfinishedLine(file);
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Numbers instead of dates: the order does not depend on the clock. On Windows a file somebody is
+    /// reading cannot be renamed. Then the same file goes on, and the next batch tries again.
+    /// </summary>
+    private void Rotate(FileRotation rotation)
+    {
+        SortedDictionary<int, string> closed = FindClosed();
+        int next = closed.Count == 0 ? 1 : closed.Keys.Max() + 1;
+        _file.Dispose();
+        try
+        {
+            File.Move(_path, NameOf(next.ToString("D6", CultureInfo.InvariantCulture)));
+            foreach (string oldest in closed.Values.Take(closed.Count + 1 - rotation.MaxFiles))
+            {
+                File.Delete(oldest);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        finally
+        {
+            _file = Open(_path);
+        }
+    }
+
+    private SortedDictionary<int, string> FindClosed()
+    {
+        SortedDictionary<int, string> closed = [];
+        string prefix = Path.GetFileNameWithoutExtension(_path) + ".";
+        foreach (string path in Directory.EnumerateFiles(Path.GetDirectoryName(_path)!, Path.GetFileName(NameOf("*"))))
+        {
+            // Only names this class creates: anything else in the folder belongs to someone else.
+            string number = Path.GetFileNameWithoutExtension(path)[prefix.Length..];
+            if (number.Length >= 6 && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
+            {
+                closed.Add(value, path);
+            }
+        }
+
+        return closed;
+    }
+
+    private string NameOf(string number) => Path.ChangeExtension(_path, number + Path.GetExtension(_path));
 
     /// <summary>
     /// A crash can leave the last line cut short. It was never confirmed to the outbox, so it will be

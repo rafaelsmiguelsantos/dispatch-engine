@@ -37,6 +37,9 @@ public sealed class EventRelayTests
 
     private sealed class FakeLog(int events) : IEventLog
     {
+        public ValueTask<int> DeletePublishedAsync(DateTimeOffset before, int max, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         private readonly List<DispatchEvent> _waiting =
             [.. Enumerable.Range(1, events).Select(id => new DispatchEvent(id, default(Offer), Now))];
 

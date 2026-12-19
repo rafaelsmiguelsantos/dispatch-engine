@@ -248,6 +248,18 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async ValueTask<int> DeletePublishedAsync(DateTimeOffset before, int max, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand command = dataSource.CreateCommand(
+            """
+            DELETE FROM outbox WHERE id = ANY(ARRAY(
+                SELECT id FROM outbox WHERE published_at < @before ORDER BY published_at LIMIT @max))
+            """);
+        command.Parameters.AddWithValue("before", before.ToUniversalTime());
+        command.Parameters.AddWithValue("max", max);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async ValueTask<Offer?> FindAsync(OfferId id, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand command = dataSource.CreateCommand($"SELECT {OfferColumns} FROM offers WHERE id = @id");

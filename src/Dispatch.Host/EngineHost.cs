@@ -26,7 +26,8 @@ internal static class EngineHost
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
         IServiceCollection services = builder.Services;
 
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(new SteadyClock(TimeProvider.System));
+        services.AddSingleton<TimeProvider>(provider => provider.GetRequiredService<SteadyClock>());
         services.AddSingleton(rounds);
         services.AddSingleton(offers);
         services.AddSingleton(new PositionStoreOptions());
@@ -51,6 +52,11 @@ internal static class EngineHost
         services.AddSingleton<OfferService>();
         services.AddSingleton<RoundScheduler>();
         services.AddSingleton<PolicyComparison>();
+        services.AddSingleton(new EventCleanupOptions
+        {
+            Retention = builder.Configuration.GetValue("Events:Retention", new EventCleanupOptions().Retention),
+        });
+        services.AddSingleton<EventCleanup>();
         services.AddSingleton(provider => new EventRelay(
             provider.GetRequiredService<IEventLog>(),
             provider.GetRequiredService<IEventPublisher>(),
@@ -63,6 +69,7 @@ internal static class EngineHost
             services.AddSingleton<DatabaseMigrator>();
             services.AddHostedService<DatabaseMigration>();
             AddOfferStore<PostgresOfferStore>(services);
+            services.AddHostedService<EventCleanupWorker>();
         }
         else
         {
@@ -73,7 +80,11 @@ internal static class EngineHost
         // Events go to the log by default; to a file when there is a path (Events__File).
         if (builder.Configuration["Events:File"] is { Length: > 0 } eventsFile)
         {
-            services.AddSingleton(_ => new JsonLinesEventPublisher(eventsFile));
+            var rotation = new FileRotation();
+            rotation = new FileRotation(
+                builder.Configuration.GetValue("Events:MaxFileBytes", rotation.MaxFileBytes),
+                builder.Configuration.GetValue("Events:MaxFiles", rotation.MaxFiles));
+            services.AddSingleton(_ => new JsonLinesEventPublisher(eventsFile, rotation));
             services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, JsonLinesEventPublisher>(builder.Configuration);
         }
         else
@@ -87,6 +98,7 @@ internal static class EngineHost
         services.AddHostedService<RoundSchedulerWorker>();
         services.AddHostedService<OfferExpiryWorker>();
         services.AddHostedService<EventRelayWorker>();
+        services.AddHostedService<ClockWatcher>();
 
         services.AddDispatchApi();
 

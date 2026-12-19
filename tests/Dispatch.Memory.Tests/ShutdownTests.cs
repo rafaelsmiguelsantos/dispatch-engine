@@ -41,9 +41,9 @@ public sealed class ShutdownTests
             await engine.StartAsync();
             await engine.WorkAsync();
             loops = [.. engine.Services.GetServices<IHostedService>().OfType<BackgroundService>().Select(worker => worker.ExecuteTask!)];
-            Assert.Equal(4, loops.Length);
+            Assert.Equal(5, loops.Length);
             Assert.DoesNotContain(loops, loop => loop.IsCompleted);
-            Assert.InRange(clock.Active, 3, 10); // one per periodic loop, plus the budget of a round in progress
+            Assert.InRange(clock.Active, 3, 11); // one per periodic loop, plus the budget of a round in progress
         }
 
         Assert.All(loops, loop => Assert.True(loop.IsCompleted));

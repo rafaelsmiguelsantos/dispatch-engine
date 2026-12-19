@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Compile Include="../Contracts/*.cs" LinkBase="Contracts" />
+    <Compile Include="../Shared/RoundFakes.cs" LinkBase="Shared" />
   </ItemGroup>
 
 </Project>

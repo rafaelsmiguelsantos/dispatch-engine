@@ -53,3 +53,45 @@ internal sealed partial class EventRelayWorker(
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not publish events; trying again")]
     private partial void LogFailed(Exception exception);
 }
+
+internal sealed partial class EventCleanupWorker(
+    EventCleanup cleanup, EventCleanupOptions options, TimeProvider clock, ILogger<EventCleanupWorker> logger) : BackgroundService
+{
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => PeriodicLoop.RunAsync(
+        options.Interval, clock, token => cleanup.RunOnceAsync(token).AsTask(), LogFailed, stoppingToken);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Could not clean the outbox; trying again later")]
+    private partial void LogFailed(Exception exception);
+}
+
+/// <summary>Says out loud when the system clock jumps. The engine absorbs it, but someone should fix the clock.</summary>
+internal sealed partial class ClockWatcher(SteadyClock clock, ILogger<ClockWatcher> logger) : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Tolerated = TimeSpan.FromSeconds(1);
+
+    private bool _warned;
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        PeriodicLoop.RunAsync(Interval, clock, Check, exception => LogFailed(exception), stoppingToken);
+
+    private Task Check(CancellationToken cancellationToken)
+    {
+        TimeSpan drift = clock.Drift;
+        bool wrong = drift.Duration() > Tolerated;
+        if (wrong && !_warned)
+        {
+            LogJumped(drift.TotalSeconds);
+        }
+
+        _warned = wrong; // once per episode, not every ten seconds
+        return Task.CompletedTask;
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message =
+        "The system clock jumped {Seconds:F1} s. The engine is following it slowly; check the time synchronization")]
+    private partial void LogJumped(double seconds);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Could not check the clock")]
+    private partial void LogFailed(Exception exception);
+}
