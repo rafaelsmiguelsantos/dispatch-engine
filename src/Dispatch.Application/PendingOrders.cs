@@ -12,6 +12,9 @@ public enum AddOrderResult
     /// <summary>The id belongs to an order with other data.</summary>
     Conflict,
 
+    /// <summary>The same order was cancelled before. It stays cancelled.</summary>
+    Cancelled,
+
     /// <summary>The same id is being saved right now, and that may still fail. Try again shortly.</summary>
     InProgress,
 
@@ -135,6 +138,7 @@ public sealed class PendingOrders
             int index = IndexOf(id);
             _count--;
             Array.Copy(_orders, index + 1, _orders, index, _count - index);
+            _orders[_count] = default; // or the last slot would keep the owner's name alive
         }
     }
 

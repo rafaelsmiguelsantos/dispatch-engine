@@ -48,6 +48,14 @@ internal sealed class FlakyStore(IOfferStore inner) : IOfferStore
     public ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken) =>
         RunAsync(() => inner.LoadActiveAsync(cancellationToken));
 
+    public ValueTask<ActiveCommitments> LookUpAsync(
+        IReadOnlyCollection<OrderId> orders, IReadOnlyCollection<CourierId> couriers, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.LookUpAsync(orders, couriers, cancellationToken));
+
+    public ValueTask<CancelResult> CancelOrderAsync(
+        OrderId id, string owner, DateTimeOffset now, CancellationToken cancellationToken) =>
+        RunAsync(() => inner.CancelOrderAsync(id, owner, now, cancellationToken));
+
     public ValueTask<IReadOnlySet<OfferId>> CreateAsync(
         ReadOnlyMemory<Offer> offers, DateTimeOffset now, CancellationToken cancellationToken) =>
         RunAsync(async () =>

@@ -34,7 +34,7 @@ public sealed class PostgresOfferStoreTests(PostgresFixture database)
             new NpgsqlConnectionStringBuilder(database.ConnectionString) { Database = "fresh" });
         var migrator = new DatabaseMigrator(fresh);
         int[] applied = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => migrator.MigrateAsync(Token)));
-        Assert.Equal(1, applied.Sum());
+        Assert.Equal(2, applied.Sum());
     }
 
     [Fact]

@@ -27,18 +27,9 @@ public sealed class OfferService(
             }
         }
 
-        DateTimeOffset deliveryEnd = clock.GetUtcNow() + options.MaxDelivery;
         foreach (Offer offer in active.LiveOffers)
         {
-            if (offer.Status == OfferStatus.Pending)
-            {
-                orders.Hold(offer.Order, offer.ExpiresAt + options.HoldGrace);
-                positions.Reserve(offer.Courier, offer.ExpiresAt + options.HoldGrace);
-            }
-            else
-            {
-                positions.Reserve(offer.Courier, deliveryEnd);
-            }
+            KeepOut(offer);
         }
     }
 
@@ -46,10 +37,14 @@ public sealed class OfferService(
     public async ValueTask<CourierOffer?> FindCurrentAsync(CourierId courier, CancellationToken cancellationToken)
     {
         CourierOffer? current = await store.FindByCourierAsync(courier, cancellationToken).ConfigureAwait(false);
-        return current is { Offer: { Status: OfferStatus.Pending } offer } && offer.ExpiresAt <= clock.GetUtcNow()
-            ? null
-            : current;
+        return current?.Offer.ExpiresAt <= clock.GetUtcNow() ? null : current;
     }
+
+    /// <summary>
+    /// How an offer ended up. For whoever answered and lost the connection before hearing back.
+    /// </summary>
+    public ValueTask<OfferResult> FindAsync(OfferId id, CourierId courier, CancellationToken cancellationToken) =>
+        store.ChangeAsync(id, offer => offer.ShowTo(courier), clock.GetUtcNow(), cancellationToken);
 
     /// <summary>Offers each pair of a round. Returns how many offers were created.</summary>
     public async ValueTask<int> OfferAsync(ReadOnlyMemory<RoundDecision> decisions, CancellationToken cancellationToken)
@@ -62,8 +57,7 @@ public sealed class OfferService(
             // Before saving: the answer to an offer can arrive before CreateAsync returns.
             foreach (Offer offer in offers)
             {
-                orders.Hold(offer.Order, offer.ExpiresAt + options.HoldGrace);
-                positions.Reserve(offer.Courier, offer.ExpiresAt + options.HoldGrace);
+                KeepOut(offer);
             }
 
             created = await store.CreateAsync(offers, now, cancellationToken).ConfigureAwait(false);
@@ -78,13 +72,9 @@ public sealed class OfferService(
             throw;
         }
 
-        foreach (Offer offer in offers)
+        if (created.Count < offers.Length)
         {
-            if (!created.Contains(offer.Id))
-            {
-                // Memory was behind the store. Blocking the pair avoids the same conflict next round.
-                BlockAndFree(offer);
-            }
+            await CatchUpAsync([.. offers.Where(offer => !created.Contains(offer.Id))], cancellationToken).ConfigureAwait(false);
         }
 
         return created.Count;
@@ -94,16 +84,16 @@ public sealed class OfferService(
         OfferId id, CourierId courier, int version, CancellationToken cancellationToken)
     {
         DateTimeOffset now = clock.GetUtcNow();
-        OfferResult result = await store
-            .ChangeAsync(id, offer => offer.Accept(courier, version, now), now, cancellationToken)
-            .ConfigureAwait(false);
+        DateTimeOffset deliverBy = (now + options.MaxDelivery).ToWholeMilliseconds();
+        OfferResult result = await ChangeAsync(
+            id, offer => offer.Accept(courier, version, now, deliverBy), now, cancellationToken).ConfigureAwait(false);
 
         if (result.Outcome == OfferOutcome.Ok)
         {
             orders.Remove(result.Offer.Order);
-            if (result.Changed) // a repeated accept may come after the courier moved on
+            if (result.Changed && result.Offer.IsLive) // a repeated accept may come after the courier moved on
             {
-                positions.Reserve(courier, now + options.MaxDelivery);
+                KeepOut(result.Offer);
             }
         }
 
@@ -115,9 +105,8 @@ public sealed class OfferService(
         OfferId id, CourierId courier, int version, CancellationToken cancellationToken)
     {
         DateTimeOffset now = clock.GetUtcNow();
-        OfferResult result = await store
-            .ChangeAsync(id, offer => offer.Decline(courier, version, now), now, cancellationToken)
-            .ConfigureAwait(false);
+        OfferResult result = await ChangeAsync(
+            id, offer => offer.Decline(courier, version, now), now, cancellationToken).ConfigureAwait(false);
 
         if (result.Changed)
         {
@@ -130,11 +119,19 @@ public sealed class OfferService(
     /// <summary>The order was delivered: the courier is free for the next round.</summary>
     public async ValueTask<OfferResult> CompleteAsync(OfferId id, CourierId courier, CancellationToken cancellationToken)
     {
-        OfferResult result = await store
-            .ChangeAsync(id, offer => offer.Complete(courier), clock.GetUtcNow(), cancellationToken)
-            .ConfigureAwait(false);
+        bool reportedLate = false;
+        OfferResult result = await ChangeAsync(
+            id,
+            offer =>
+            {
+                reportedLate |= offer.Status == OfferStatus.Unconfirmed;
+                return offer.Complete(courier);
+            },
+            clock.GetUtcNow(),
+            cancellationToken).ConfigureAwait(false);
 
-        if (result.Changed)
+        // A late report comes from someone freed long ago, who may already have another offer.
+        if (result.Changed && !reportedLate)
         {
             positions.Release(courier);
         }
@@ -142,16 +139,107 @@ public sealed class OfferService(
         return result;
     }
 
-    /// <summary>Takes back the offers nobody answered in time. Returns how many.</summary>
+    /// <summary>
+    /// Cancels an order at any moment before the delivery. A courier already on it is free for the next
+    /// round, and finds out by asking what to do now.
+    /// </summary>
+    public async ValueTask<CancelOutcome> CancelOrderAsync(OrderId id, string owner, CancellationToken cancellationToken)
+    {
+        CancelResult result = await store
+            .CancelOrderAsync(id, owner, clock.GetUtcNow(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.Outcome == CancelOutcome.Cancelled)
+        {
+            orders.Remove(id);
+            if (result.Offer is { } offer)
+            {
+                // Also in a repeated call, whose first answer may have been lost. If the courier has moved
+                // on since then, the store refuses the next offer and they are kept out again.
+                positions.Release(offer.Courier);
+            }
+        }
+
+        return result.Outcome;
+    }
+
+    /// <summary>Takes back the offers nobody answered and gives up on deliveries nobody reported. Returns how many.</summary>
     public async ValueTask<int> ExpireAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<Offer> expired = await store.ExpireAsync(clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
         foreach (Offer offer in expired)
         {
-            BlockAndFree(offer);
+            if (offer.Status == OfferStatus.Expired)
+            {
+                BlockAndFree(offer);
+            }
+            else
+            {
+                positions.Release(offer.Courier); // the order left when it was accepted
+            }
         }
 
         return expired.Count;
+    }
+
+    /// <summary>
+    /// The connection can break after the change is saved and before the answer arrives. Asking again is
+    /// safe and tells what happened. Only one retry: whoever called can also repeat.
+    /// </summary>
+    private async ValueTask<OfferResult> ChangeAsync(
+        OfferId id, Func<Offer, OfferResult> change, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await store.ChangeAsync(id, change, now, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            OfferResult result = await store.ChangeAsync(id, change, now, cancellationToken).ConfigureAwait(false);
+
+            // "Already done" here means done by the attempt that failed, and memory never heard of it.
+            return result with { Changed = result.Outcome == OfferOutcome.Ok };
+        }
+    }
+
+    /// <summary>
+    /// The store refused these offers, so memory is behind it. Without catching up, the same refusal
+    /// would come back every round, for instance for an order accepted while the connection was down.
+    /// </summary>
+    private async ValueTask CatchUpAsync(Offer[] refused, CancellationToken cancellationToken)
+    {
+        ActiveCommitments actual;
+        try
+        {
+            actual = await store.LookUpAsync(
+                [.. refused.Select(offer => offer.Order)],
+                [.. refused.Select(offer => offer.Courier)],
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            foreach (Offer offer in refused)
+            {
+                BlockAndFree(offer);
+            }
+
+            throw;
+        }
+
+        HashSet<OrderId> open = [.. actual.OpenOrders.Select(order => order.Id)];
+        foreach (Offer offer in refused)
+        {
+            Free(offer);
+            if (!open.Contains(offer.Order))
+            {
+                orders.Remove(offer.Order); // an order that closed never opens again
+            }
+        }
+
+        foreach (Offer live in actual.LiveOffers)
+        {
+            KeepOut(live);
+        }
     }
 
     private Offer[] CreateOffers(ReadOnlySpan<RoundDecision> decisions, DateTimeOffset now)
@@ -161,10 +249,17 @@ public sealed class OfferService(
         {
             // Version 7 ids start with the time, so new rows go to the end of the primary key index.
             var id = new OfferId(Guid.CreateVersion7(now));
-            offers[i] = new Offer(id, decisions[i].Order, decisions[i].Courier, now + options.Validity);
+            offers[i] = new Offer(id, decisions[i].Order, decisions[i].Courier, (now + options.Validity).ToWholeMilliseconds());
         }
 
         return offers;
+    }
+
+    /// <summary>Until the offer's deadline plus a margin, so that it ends even if nobody says so.</summary>
+    private void KeepOut(Offer offer)
+    {
+        orders.Hold(offer.Order, offer.ExpiresAt + options.HoldGrace); // ignored once the order was accepted
+        positions.Reserve(offer.Courier, offer.ExpiresAt + options.HoldGrace);
     }
 
     private void BlockAndFree(Offer offer)

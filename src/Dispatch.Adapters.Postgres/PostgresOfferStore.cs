@@ -5,13 +5,19 @@ using Npgsql;
 namespace Dispatch.Adapters.Postgres;
 
 /// <summary>
-/// Commitments and outbox in PostgreSQL. Every write is a single statement, so the change and its
-/// event are atomic without an explicit transaction, and no lock is held between round trips.
+/// Commitments and outbox in PostgreSQL. Every write but the cancellation is a single statement, so the
+/// change and its event are atomic without an explicit transaction, and no lock is held between round trips.
 /// </summary>
 /// <remarks>The times come from the application clock, never from the database's now().</remarks>
 public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStore, IEventLog
 {
     private const string OfferColumns = "id, order_id, courier_id, expires_at, status, version";
+
+    private const string OrderColumns = "id, latitude, longitude, food_ready_at, owner";
+
+    /// <summary>Nobody accepted the order and nobody cancelled it.</summary>
+    private const string IsOpen =
+        "cancelled_at IS NULL AND NOT EXISTS (SELECT 1 FROM offers WHERE order_id = orders.id AND status IN (1, 4, 6))";
 
     /// <summary>Copies into the outbox the offers produced by the previous step of the statement.</summary>
     private const string RecordEvents =
@@ -23,27 +29,27 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         // The update changes nothing. Unlike DO NOTHING, it returns the row already there, even one
         // that another connection saved a moment ago.
         await using NpgsqlCommand command = dataSource.CreateCommand(
-            """
-            INSERT INTO orders (id, latitude, longitude, food_ready_at)
-            VALUES (@id, @latitude, @longitude, @ready)
+            $"""
+            INSERT INTO orders ({OrderColumns})
+            VALUES (@id, @latitude, @longitude, @ready, @owner)
             ON CONFLICT (id) DO UPDATE SET id = excluded.id
-            RETURNING id, latitude, longitude, food_ready_at,
-                NOT EXISTS (SELECT 1 FROM offers WHERE order_id = @id AND status IN (1, 4))
+            RETURNING {OrderColumns}, {IsOpen}, cancelled_at IS NOT NULL
             """);
         command.Parameters.AddWithValue("id", order.Id.Value);
         command.Parameters.AddWithValue("latitude", order.Store.Latitude);
         command.Parameters.AddWithValue("longitude", order.Store.Longitude);
         command.Parameters.AddWithValue("ready", order.FoodReadyAt.ToUniversalTime()); // Npgsql only takes UTC
+        command.Parameters.AddWithValue("owner", order.Owner);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-        return new SavedOrder(ReadOrder(reader, 0), reader.GetBoolean(4));
+        return new SavedOrder(ReadOrder(reader, 0), reader.GetBoolean(5), reader.GetBoolean(6));
     }
 
     public async ValueTask<CourierOffer?> FindByCourierAsync(CourierId courier, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand command = dataSource.CreateCommand(
             """
-            SELECT f.id, order_id, courier_id, expires_at, status, version, o.id, latitude, longitude, food_ready_at
+            SELECT f.id, order_id, courier_id, expires_at, status, version, o.id, latitude, longitude, food_ready_at, owner
             FROM offers f JOIN orders o ON o.id = f.order_id
             WHERE courier_id = @courier AND status IN (0, 1)
             """);
@@ -56,24 +62,85 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
 
     public async ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken)
     {
-        List<Order> orders = [];
-        await using (NpgsqlCommand command = dataSource.CreateCommand(
-            """
-            SELECT id, latitude, longitude, food_ready_at FROM orders
-            WHERE NOT EXISTS (SELECT 1 FROM offers WHERE order_id = orders.id AND status IN (1, 4))
-            ORDER BY arrival
-            """))
-        await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
-        {
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                orders.Add(ReadOrder(reader, 0));
-            }
-        }
+        await using NpgsqlCommand open = dataSource.CreateCommand(
+            $"SELECT {OrderColumns} FROM orders WHERE {IsOpen} ORDER BY arrival");
+        List<Order> orders = await ReadOrdersAsync(open, cancellationToken).ConfigureAwait(false);
 
         await using NpgsqlCommand live = dataSource.CreateCommand(
             $"SELECT {OfferColumns} FROM offers WHERE status IN (0, 1)");
         return new ActiveCommitments(orders, await ReadOffersAsync(live, cancellationToken).ConfigureAwait(false));
+    }
+
+    public async ValueTask<ActiveCommitments> LookUpAsync(
+        IReadOnlyCollection<OrderId> orders, IReadOnlyCollection<CourierId> couriers, CancellationToken cancellationToken)
+    {
+        long[] orderIds = [.. orders.Select(id => id.Value)];
+        await using NpgsqlCommand open = dataSource.CreateCommand(
+            $"SELECT {OrderColumns} FROM orders WHERE id = ANY(@orders) AND {IsOpen} ORDER BY arrival");
+        open.Parameters.AddWithValue("orders", orderIds);
+        List<Order> found = await ReadOrdersAsync(open, cancellationToken).ConfigureAwait(false);
+
+        await using NpgsqlCommand live = dataSource.CreateCommand(
+            $"SELECT {OfferColumns} FROM offers WHERE status IN (0, 1) AND (order_id = ANY(@orders) OR courier_id = ANY(@couriers))");
+        live.Parameters.AddWithValue("orders", orderIds);
+        live.Parameters.AddWithValue("couriers", couriers.Select(id => id.Value).ToArray());
+        return new ActiveCommitments(found, await ReadOffersAsync(live, cancellationToken).ConfigureAwait(false));
+    }
+
+    public async ValueTask<CancelResult> CancelOrderAsync(
+        OrderId id, string owner, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        // The lock on the order makes a round that is saving an offer for it wait, and then see it
+        // cancelled (see CreateAsync). Each statement sees what was committed before it started, so
+        // nothing slips in between. Leaving without a commit undoes everything.
+        await using NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var find = new NpgsqlCommand(
+            "SELECT cancelled_at IS NOT NULL FROM orders WHERE id = @id AND owner = @owner FOR UPDATE", connection);
+        find.Parameters.AddWithValue("id", id.Value);
+        find.Parameters.AddWithValue("owner", owner);
+        if (await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not bool cancelled)
+        {
+            return new CancelResult(CancelOutcome.NotFound);
+        }
+
+        if (!cancelled)
+        {
+            // Same rule as Offer.Cancel. Keep both in step.
+            await using var close = new NpgsqlCommand(
+                $"""
+                WITH changed AS (
+                    UPDATE offers SET status = 5, version = version + 1
+                    WHERE order_id = @id AND status IN (0, 1)
+                    RETURNING {OfferColumns})
+                {RecordEvents}
+                """,
+                connection);
+            close.Parameters.AddWithValue("id", id.Value);
+            close.Parameters.AddWithValue("now", now.ToUniversalTime());
+            await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            await using var cancel = new NpgsqlCommand(
+                """
+                UPDATE orders SET cancelled_at = @now
+                WHERE id = @id AND NOT EXISTS (SELECT 1 FROM offers WHERE order_id = @id AND status IN (4, 6))
+                """,
+                connection);
+            cancel.Parameters.AddWithValue("id", id.Value);
+            cancel.Parameters.AddWithValue("now", now.ToUniversalTime());
+            if (await cancel.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
+            {
+                return new CancelResult(CancelOutcome.TooLate);
+            }
+        }
+
+        await using var last = new NpgsqlCommand(
+            $"SELECT {OfferColumns} FROM offers WHERE order_id = @id AND status = 5", connection);
+        last.Parameters.AddWithValue("id", id.Value);
+        List<Offer> offers = await ReadOffersAsync(last, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new CancelResult(CancelOutcome.Cancelled, offers.Count == 0 ? null : offers[0]);
     }
 
     public async ValueTask<IReadOnlySet<OfferId>> CreateAsync(
@@ -91,12 +158,17 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
             deadlines[i] = offer.ExpiresAt.ToUniversalTime();
         }
 
-        // One round trip for the whole round. The partial unique indexes decide who gets in.
+        // One round trip for the whole round. The partial unique indexes decide who gets in. Reading the
+        // orders with a lock waits for a cancellation in progress; without it, both could succeed.
         await using NpgsqlCommand command = dataSource.CreateCommand(
             $"""
-            WITH changed AS (
+            WITH locked AS MATERIALIZED (
+                SELECT id, cancelled_at FROM orders WHERE id = ANY(@orders) ORDER BY id FOR SHARE),
+            changed AS (
                 INSERT INTO offers ({OfferColumns})
-                SELECT *, 0, 1 FROM unnest(@ids, @orders, @couriers, @deadlines)
+                SELECT fresh.id, fresh.order_id, fresh.courier_id, fresh.deadline, 0, 1
+                FROM unnest(@ids, @orders, @couriers, @deadlines) AS fresh (id, order_id, courier_id, deadline)
+                WHERE fresh.order_id NOT IN (SELECT id FROM locked WHERE cancelled_at IS NOT NULL)
                 ON CONFLICT DO NOTHING
                 RETURNING {OfferColumns}),
             recorded AS ({RecordEvents})
@@ -114,7 +186,7 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
     public async ValueTask<OfferResult> ChangeAsync(
         OfferId id, Func<Offer, OfferResult> change, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        // Optimistic: losing a race means reading again. It ends because an offer changes at most twice.
+        // Optimistic: losing a race means reading again. It ends because an offer changes at most three times.
         while (true)
         {
             if (await FindAsync(id, cancellationToken).ConfigureAwait(false) is not { } seen)
@@ -136,8 +208,8 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         await using NpgsqlCommand command = dataSource.CreateCommand(
             $"""
             WITH changed AS (
-                UPDATE offers SET status = 3, version = version + 1
-                WHERE status = 0 AND expires_at <= @now
+                UPDATE offers SET status = CASE status WHEN 0 THEN 3 ELSE 6 END, version = version + 1
+                WHERE status IN (0, 1) AND expires_at <= @now
                 RETURNING {OfferColumns}),
             recorded AS ({RecordEvents})
             SELECT {OfferColumns} FROM changed
@@ -191,13 +263,14 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         await using NpgsqlCommand command = dataSource.CreateCommand(
             $"""
             WITH changed AS (
-                UPDATE offers SET status = @status, version = @version
+                UPDATE offers SET status = @status, version = @version, expires_at = @deadline
                 WHERE id = @id AND version = @seen
                 RETURNING {OfferColumns})
             {RecordEvents}
             """);
         command.Parameters.AddWithValue("status", (short)next.Status);
         command.Parameters.AddWithValue("version", next.Version);
+        command.Parameters.AddWithValue("deadline", next.ExpiresAt.ToUniversalTime());
         command.Parameters.AddWithValue("id", seen.Id.Value);
         command.Parameters.AddWithValue("seen", seen.Version);
         command.Parameters.AddWithValue("now", now.ToUniversalTime());
@@ -216,11 +289,24 @@ public sealed class PostgresOfferStore(NpgsqlDataSource dataSource) : IOfferStor
         return offers;
     }
 
-    /// <summary>Expects id, latitude, longitude and food_ready_at starting at the given column.</summary>
+    private static async ValueTask<List<Order>> ReadOrdersAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        List<Order> orders = [];
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            orders.Add(ReadOrder(reader, 0));
+        }
+
+        return orders;
+    }
+
+    /// <summary>Expects the columns in the order of <see cref="OrderColumns"/>, starting at the given one.</summary>
     private static Order ReadOrder(NpgsqlDataReader reader, int column) => new(
         new OrderId(reader.GetInt64(column)),
         new GeoPoint(reader.GetDouble(column + 1), reader.GetDouble(column + 2)),
-        reader.GetFieldValue<DateTimeOffset>(column + 3));
+        reader.GetFieldValue<DateTimeOffset>(column + 3),
+        reader.GetString(column + 4));
 
     /// <summary>Expects the columns in the order of <see cref="OfferColumns"/>.</summary>
     private static Offer ReadOffer(NpgsqlDataReader reader) => new(

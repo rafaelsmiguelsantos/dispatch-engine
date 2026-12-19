@@ -8,6 +8,7 @@ namespace Dispatch.Tests.Contracts;
 public abstract class OfferStoreContract
 {
     protected static readonly DateTimeOffset Now = new(2026, 1, 1, 20, 0, 0, TimeSpan.Zero);
+    protected static readonly DateTimeOffset DeliverBy = Now.AddHours(1);
 
     protected abstract IOfferStore Store { get; }
 
@@ -124,7 +125,7 @@ public abstract class OfferStoreContract
             OfferResult[] results = await Task.WhenAll(Enumerable.Range(0, 8).Select(n => Task.Run(
                 () => Store.ChangeAsync(
                     offer.Id,
-                    current => n % 2 == 0 ? current.Accept(offer.Courier, 1, Now) : current.Decline(offer.Courier, 1, Now),
+                    current => n % 2 == 0 ? current.Accept(offer.Courier, 1, Now, DeliverBy) : current.Decline(offer.Courier, 1, Now),
                     Now,
                     Token).AsTask(),
                 Token)));
@@ -155,6 +156,115 @@ public abstract class OfferStoreContract
     }
 
     [Fact]
+    public async Task Delivery_never_reported_frees_the_courier_but_not_the_order()
+    {
+        await AddOrdersAsync(1, 2);
+        Offer offer = await CreateAsync(1, courier: 1);
+        await AcceptAsync(offer);
+
+        Offer unconfirmed = Assert.Single(await Store.ExpireAsync(DeliverBy, Token));
+        Assert.Equal((offer.Id, OfferStatus.Unconfirmed, 3), (unconfirmed.Id, unconfirmed.Status, unconfirmed.Version));
+        Assert.Empty(await Store.CreateAsync(new[] { NewOffer(1, 2) }, Now, Token));
+        Assert.False((await Store.AddOrderAsync(NewOrder(1), Token)).NeedsCourier);
+
+        // The late report closes the old delivery and does not touch what the courier is doing now.
+        Offer current = await CreateAsync(2, courier: 1);
+        await CompleteAsync(offer);
+        Assert.Equal(current, (await Store.FindByCourierAsync(new CourierId(1), Token))!.Value.Offer);
+        Assert.Equal(OfferStatus.Completed, (await EventsAsync())[^1].Offer.Status);
+    }
+
+    [Theory]
+    [InlineData(OfferStatus.Pending)]
+    [InlineData(OfferStatus.Accepted)]
+    public async Task Cancelling_an_order_closes_its_offer_and_frees_the_courier(OfferStatus status)
+    {
+        await AddOrdersAsync(1, 2);
+        Offer offer = await CreateAsync(1, courier: 1);
+        if (status == OfferStatus.Accepted)
+        {
+            await AcceptAsync(offer);
+        }
+
+        CancelResult first = await CancelAsync(1);
+        Assert.Equal((CancelOutcome.Cancelled, offer.Id, OfferStatus.Cancelled), (first.Outcome, first.Offer!.Value.Id, first.Offer.Value.Status));
+        Assert.Equal(first, await CancelAsync(1));
+        Assert.Equal(first.Offer, (await EventsAsync())[^1].Offer);
+        Assert.Single(await EventsAsync(), item => item.Offer.Status == OfferStatus.Cancelled);
+
+        Assert.Equal(new SavedOrder(NewOrder(1), NeedsCourier: false, Cancelled: true), await Store.AddOrderAsync(NewOrder(1), Token));
+        Assert.Null(await Store.FindByCourierAsync(new CourierId(1), Token));
+        Offer[] next = [NewOffer(1, 2), NewOffer(2, 1)];
+        Assert.Equal([next[1].Id], await Store.CreateAsync(next, Now, Token));
+    }
+
+    [Fact]
+    public async Task Only_the_owner_cancels_and_only_before_the_delivery()
+    {
+        await Store.AddOrderAsync(NewOrder(1) with { Owner = "pizzeria" }, Token);
+        Assert.Equal(CancelOutcome.NotFound, (await CancelAsync(1)).Outcome);
+        Assert.Equal(CancelOutcome.NotFound, (await CancelAsync(9)).Outcome);
+
+        Offer offer = await CreateAsync(1, courier: 1);
+        await AcceptAsync(offer);
+        await CompleteAsync(offer);
+        Assert.Equal(CancelOutcome.TooLate, (await CancelAsync(1, "pizzeria")).Outcome);
+
+        await AddOrdersAsync(2);
+        Assert.Equal(new CancelResult(CancelOutcome.Cancelled), await CancelAsync(2));
+        Assert.Empty((await Store.LoadActiveAsync(Token)).OpenOrders);
+    }
+
+    /// <summary>Whoever comes first, a cancelled order must never be left with a live offer.</summary>
+    [Fact]
+    public async Task Simultaneous_offer_and_cancellation_leave_nothing_behind()
+    {
+        for (long id = 1; id <= 40; id++)
+        {
+            await AddOrdersAsync(id);
+            Offer offer = NewOffer(id, courier: id);
+            await Task.WhenAll(
+                Task.Run(() => Store.CreateAsync(new[] { offer }, Now, Token).AsTask(), Token),
+                Task.Run(() => CancelAsync(id), Token));
+
+            Assert.Null(await Store.FindByCourierAsync(new CourierId(id), Token));
+        }
+    }
+
+    [Fact]
+    public async Task Simultaneous_delivery_and_cancellation_have_a_single_winner()
+    {
+        for (long id = 1; id <= 20; id++)
+        {
+            await AddOrdersAsync(id);
+            Offer offer = await CreateAsync(id, courier: id);
+            await AcceptAsync(offer);
+
+            Task<OfferResult> delivery = Task.Run(
+                () => Store.ChangeAsync(offer.Id, current => current.Complete(offer.Courier), Now, Token).AsTask(), Token);
+            CancelResult cancelled = await Task.Run(() => CancelAsync(id), Token);
+
+            Assert.NotEqual((await delivery).Changed, cancelled.Outcome == CancelOutcome.Cancelled);
+        }
+    }
+
+    [Fact]
+    public async Task Look_up_tells_what_is_open_and_who_is_busy()
+    {
+        await AddOrdersAsync(1, 2, 3, 4);
+        Offer pending = await CreateAsync(1, courier: 1);
+        Offer accepted = await CreateAsync(2, courier: 2);
+        OfferResult after = await AcceptAsync(accepted);
+        await CancelAsync(3);
+
+        ActiveCommitments found = await Store.LookUpAsync(
+            [new OrderId(1), new OrderId(2), new OrderId(3), new OrderId(9)], [new CourierId(2), new CourierId(7)], Token);
+
+        Assert.Equal([NewOrder(1)], found.OpenOrders);
+        Assert.Equal([pending, after.Offer], found.LiveOffers.OrderBy(offer => offer.Courier.Value));
+    }
+
+    [Fact]
     public async Task Active_commitments_are_enough_to_rebuild_the_memory()
     {
         await AddOrdersAsync(5, 4, 3, 2, 1);
@@ -171,7 +281,7 @@ public abstract class OfferStoreContract
 
         Assert.Equal([NewOrder(5), NewOrder(2), NewOrder(1)], active.OpenOrders);
         Assert.Equal(
-            [pending, accepted with { Status = OfferStatus.Accepted, Version = 2 }],
+            [pending, accepted with { Status = OfferStatus.Accepted, Version = 2, ExpiresAt = DeliverBy }],
             active.LiveOffers.OrderBy(offer => offer.Courier.Value));
     }
 
@@ -229,7 +339,10 @@ public abstract class OfferStoreContract
     }
 
     protected ValueTask<OfferResult> AcceptAsync(Offer offer) =>
-        Store.ChangeAsync(offer.Id, current => current.Accept(offer.Courier, 1, Now), Now, Token);
+        Store.ChangeAsync(offer.Id, current => current.Accept(offer.Courier, 1, Now, DeliverBy), Now, Token);
+
+    private Task<CancelResult> CancelAsync(long order, string owner = "") =>
+        Store.CancelOrderAsync(new OrderId(order), owner, Now, Token).AsTask();
 
     private async Task CompleteAsync(Offer offer) =>
         Assert.True((await Store.ChangeAsync(offer.Id, current => current.Complete(offer.Courier), Now, Token)).Changed);

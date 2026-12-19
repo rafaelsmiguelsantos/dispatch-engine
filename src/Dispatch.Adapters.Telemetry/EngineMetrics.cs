@@ -88,6 +88,8 @@ public sealed class EngineMetrics
         OfferStatus.Declined => "declined",
         OfferStatus.Expired => "expired",
         OfferStatus.Completed => "completed",
+        OfferStatus.Cancelled => "cancelled",
+        OfferStatus.Unconfirmed => "unconfirmed",
         _ => "unknown",
     };
 }

@@ -10,8 +10,7 @@ public sealed class OrderIntake(PendingOrders orders, IOfferStore store)
 {
     public async ValueTask<AddOrderResult> PlaceAsync(Order order, CancellationToken cancellationToken)
     {
-        // Databases keep less precision than .NET. Without this, a repeated order would look different.
-        order = order with { FoodReadyAt = WholeMilliseconds(order.FoodReadyAt) };
+        order = order with { FoodReadyAt = order.FoodReadyAt.ToWholeMilliseconds() };
 
         // Memory first: it has the capacity limit, and refusing there costs nothing.
         AddOrderResult result = orders.TryAdd(order, heldUntil: PendingOrders.Unsaved);
@@ -29,6 +28,11 @@ public sealed class OrderIntake(PendingOrders orders, IOfferStore store)
                 return AddOrderResult.Conflict;
             }
 
+            if (saved.Cancelled)
+            {
+                return AddOrderResult.Cancelled;
+            }
+
             joinsRounds = saved.NeedsCourier;
             return saved.NeedsCourier ? AddOrderResult.Added : AddOrderResult.Duplicate;
         }
@@ -44,7 +48,4 @@ public sealed class OrderIntake(PendingOrders orders, IOfferStore store)
             }
         }
     }
-
-    private static DateTimeOffset WholeMilliseconds(DateTimeOffset time) =>
-        time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMillisecond));
 }

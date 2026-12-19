@@ -25,6 +25,25 @@ public sealed class InMemoryOfferStoreTests : OfferStoreContract
     }
 
     [Fact]
+    public async Task Cancelled_orders_are_forgotten_eventually()
+    {
+        var store = new InMemoryOfferStore(new OfferStoreLimits { MaxOrders = 4, MaxClosedOffers = 2 });
+        for (long id = 1; id <= 50; id++)
+        {
+            await store.AddOrderAsync(NewOrder(id), Token);
+            if (id % 2 == 0) // with and without an offer
+            {
+                await store.CreateAsync(new[] { NewOffer(id, id) }, Now, Token);
+            }
+
+            CancelResult result = await store.CancelOrderAsync(new OrderId(id), "", Now, Token);
+            Assert.Equal(CancelOutcome.Cancelled, result.Outcome);
+        }
+
+        Assert.Equal(2, store.OfferCount);
+    }
+
+    [Fact]
     public async Task Full_outbox_refuses_the_change_instead_of_losing_the_event()
     {
         var store = new InMemoryOfferStore(new OfferStoreLimits { MaxUnpublishedEvents = 1 });
@@ -37,6 +56,6 @@ public sealed class InMemoryOfferStoreTests : OfferStoreContract
         Assert.True((await AcceptAsync()).Changed);
 
         ValueTask<OfferResult> AcceptAsync() =>
-            store.ChangeAsync(offer.Id, current => current.Accept(offer.Courier, 1, Now), Now, Token);
+            store.ChangeAsync(offer.Id, current => current.Accept(offer.Courier, 1, Now, DeliverBy), Now, Token);
     }
 }

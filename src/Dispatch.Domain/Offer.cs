@@ -17,6 +17,15 @@ public enum OfferStatus
 
     /// <summary>The order was delivered and the courier is free again.</summary>
     Completed = 4,
+
+    /// <summary>The order was cancelled before the delivery. The courier is free.</summary>
+    Cancelled = 5,
+
+    /// <summary>
+    /// Accepted, but nobody reported the delivery in time. The courier is free. The order is not offered
+    /// again, because the food may well have been delivered.
+    /// </summary>
+    Unconfirmed = 6,
 }
 
 public enum OfferOutcome
@@ -50,10 +59,20 @@ public readonly record struct OfferResult(OfferOutcome Outcome, Offer Offer, boo
 /// <remarks>
 /// <code>
 /// Pending --accept--> Accepted --complete--> Completed
+///    |                   |                      ^
+///    |                   '--expire--> Unconfirmed --complete
 ///    |------decline-> Declined
 ///    '------expire--> Expired
+///
+/// Pending or Accepted --cancel--> Cancelled
 /// </code>
 /// </remarks>
+/// <param name="Id">Identifies the offer for good.</param>
+/// <param name="Order">What has to be delivered.</param>
+/// <param name="Courier">Who was asked.</param>
+/// <param name="ExpiresAt">Deadline of the current state: to answer while pending, to deliver once accepted.</param>
+/// <param name="Status">Where it is in the life cycle.</param>
+/// <param name="Version">Grows by one with each change.</param>
 public readonly record struct Offer(
     OfferId Id,
     OrderId Order,
@@ -62,16 +81,34 @@ public readonly record struct Offer(
     OfferStatus Status = OfferStatus.Pending,
     int Version = 1)
 {
+    /// <summary>Keeps the courier busy: waiting for an answer or for the delivery.</summary>
+    public bool IsLive => Status is OfferStatus.Pending or OfferStatus.Accepted;
+
     /// <summary>Repeating an accept returns the same result as the first one.</summary>
-    public OfferResult Accept(CourierId courier, int version, DateTimeOffset now) =>
-        Status is OfferStatus.Completed && courier == Courier
-            ? Unchanged(OfferOutcome.Ok) // accepted earlier and already delivered
-            : Answer(OfferStatus.Accepted, courier, version, now);
+    public OfferResult Accept(CourierId courier, int version, DateTimeOffset now, DateTimeOffset deliverBy)
+    {
+        if (Status is OfferStatus.Completed or OfferStatus.Unconfirmed && courier == Courier)
+        {
+            return Unchanged(OfferOutcome.Ok); // accepted earlier, and that is over
+        }
+
+        OfferResult result = Answer(OfferStatus.Accepted, courier, version, now);
+        return result.Changed ? result with { Offer = result.Offer with { ExpiresAt = deliverBy } } : result;
+    }
 
     public OfferResult Decline(CourierId courier, int version, DateTimeOffset now) =>
         Answer(OfferStatus.Declined, courier, version, now);
 
-    /// <summary>Closes the assignment: the order was delivered.</summary>
+    /// <summary>The offer as it is, for its courier only.</summary>
+    public OfferResult ShowTo(CourierId courier) =>
+        courier == Courier ? Unchanged(OfferOutcome.Ok) : OfferResult.NotFound;
+
+    /// <summary>The order no longer exists, whatever the courier was doing about it.</summary>
+    public OfferResult Cancel() =>
+        IsLive ? MoveTo(OfferStatus.Cancelled)
+        : Unchanged(Status == OfferStatus.Cancelled ? OfferOutcome.Ok : OfferOutcome.Conflict);
+
+    /// <summary>Closes the assignment: the order was delivered. Late news is still welcome.</summary>
     public OfferResult Complete(CourierId courier)
     {
         if (courier != Courier)
@@ -81,17 +118,20 @@ public readonly record struct Offer(
 
         return Status switch
         {
-            OfferStatus.Accepted => MoveTo(OfferStatus.Completed),
+            OfferStatus.Accepted or OfferStatus.Unconfirmed => MoveTo(OfferStatus.Completed),
             OfferStatus.Completed => Unchanged(OfferOutcome.Ok),
             _ => Unchanged(OfferOutcome.Conflict),
         };
     }
 
-    /// <summary>Expires the offer if its deadline passed without an answer.</summary>
-    public OfferResult Expire(DateTimeOffset now) =>
-        Status == OfferStatus.Pending && now >= ExpiresAt
-            ? MoveTo(OfferStatus.Expired)
-            : Unchanged(Status == OfferStatus.Expired ? OfferOutcome.Ok : OfferOutcome.Conflict);
+    /// <summary>Closes the offer if its deadline passed, either without an answer or without a delivery.</summary>
+    public OfferResult Expire(DateTimeOffset now) => Status switch
+    {
+        OfferStatus.Pending when now >= ExpiresAt => MoveTo(OfferStatus.Expired),
+        OfferStatus.Accepted when now >= ExpiresAt => MoveTo(OfferStatus.Unconfirmed),
+        OfferStatus.Expired or OfferStatus.Unconfirmed => Unchanged(OfferOutcome.Ok),
+        _ => Unchanged(OfferOutcome.Conflict),
+    };
 
     private OfferResult Answer(OfferStatus answer, CourierId courier, int version, DateTimeOffset now)
     {

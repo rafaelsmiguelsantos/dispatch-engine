@@ -10,13 +10,14 @@ namespace Dispatch.Adapters.InMemory;
 public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, IEventLog
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<OrderId, (Order Order, long Arrival)> _orders = [];
+    private readonly Dictionary<OrderId, SavedEntry> _orders = [];
     private readonly Dictionary<OfferId, Offer> _offers = [];
 
     // The order stays here after delivery, so it is never offered again. The courier does not.
     private readonly Dictionary<OrderId, OfferId> _offerByOrder = [];
     private readonly Dictionary<CourierId, OfferId> _offerByCourier = [];
     private readonly Queue<OfferId> _closed = new();
+    private readonly Queue<OrderId> _cancelled = new();
     private readonly List<DispatchEvent> _unpublished = [];
     private long _lastArrival;
     private long _lastEventId;
@@ -37,18 +38,18 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
     {
         lock (_gate)
         {
-            if (!_orders.TryGetValue(order.Id, out (Order Order, long Arrival) saved))
+            if (!_orders.TryGetValue(order.Id, out SavedEntry saved))
             {
                 if (_orders.Count >= limits.MaxOrders)
                 {
                     throw new InvalidOperationException("The store is at its limit of orders.");
                 }
 
-                saved = (order, ++_lastArrival);
+                saved = new SavedEntry(order, ++_lastArrival, Cancelled: false);
                 _orders.Add(order.Id, saved);
             }
 
-            return ValueTask.FromResult(new SavedOrder(saved.Order, IsOpen(order.Id)));
+            return ValueTask.FromResult(new SavedOrder(saved.Order, IsOpen(order.Id), saved.Cancelled));
         }
     }
 
@@ -76,6 +77,74 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
         }
     }
 
+    public ValueTask<ActiveCommitments> LookUpAsync(
+        IReadOnlyCollection<OrderId> orders, IReadOnlyCollection<CourierId> couriers, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            HashSet<OfferId> live = [];
+            foreach (OrderId order in orders)
+            {
+                if (_offerByOrder.TryGetValue(order, out OfferId id) && _offers[id].IsLive)
+                {
+                    live.Add(id);
+                }
+            }
+
+            foreach (CourierId courier in couriers)
+            {
+                if (_offerByCourier.TryGetValue(courier, out OfferId id))
+                {
+                    live.Add(id);
+                }
+            }
+
+            return ValueTask.FromResult(new ActiveCommitments(
+                [.. orders.Where(id => _orders.ContainsKey(id) && IsOpen(id)).Select(id => _orders[id].Order)],
+                [.. live.Select(id => _offers[id])]));
+        }
+    }
+
+    public ValueTask<CancelResult> CancelOrderAsync(
+        OrderId id, string owner, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (!_orders.TryGetValue(id, out SavedEntry saved) || saved.Order.Owner != owner)
+            {
+                return ValueTask.FromResult(new CancelResult(CancelOutcome.NotFound));
+            }
+
+            Offer? last = _offerByOrder.TryGetValue(id, out OfferId offerId) ? _offers[offerId] : null;
+            if (saved.Cancelled)
+            {
+                return ValueTask.FromResult(new CancelResult(CancelOutcome.Cancelled, last));
+            }
+
+            if (last is { } offer)
+            {
+                OfferResult result = offer.Cancel();
+                if (!result.Changed)
+                {
+                    return ValueTask.FromResult(new CancelResult(CancelOutcome.TooLate));
+                }
+
+                EnsureRoomForEvents(1);
+                Save(result.Offer, now);
+                last = result.Offer;
+            }
+
+            _orders[id] = saved with { Cancelled = true };
+            _cancelled.Enqueue(id);
+            if (_cancelled.Count > limits.MaxClosedOffers)
+            {
+                _orders.Remove(_cancelled.Dequeue());
+            }
+
+            return ValueTask.FromResult(new CancelResult(CancelOutcome.Cancelled, last));
+        }
+    }
+
     public ValueTask<IReadOnlySet<OfferId>> CreateAsync(
         ReadOnlyMemory<Offer> offers, DateTimeOffset now, CancellationToken cancellationToken)
     {
@@ -93,7 +162,7 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
 
             foreach (Offer offer in offers.Span)
             {
-                if (_offerByOrder.ContainsKey(offer.Order) || _offerByCourier.ContainsKey(offer.Courier))
+                if (_orders[offer.Order].Cancelled || _offerByOrder.ContainsKey(offer.Order) || _offerByCourier.ContainsKey(offer.Courier))
                 {
                     continue;
                 }
@@ -176,19 +245,21 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
     }
 
     private bool IsOpen(OrderId order) =>
-        !_offerByOrder.TryGetValue(order, out OfferId id) || _offers[id].Status == OfferStatus.Pending;
+        !_orders[order].Cancelled
+        && (!_offerByOrder.TryGetValue(order, out OfferId id) || _offers[id].Status == OfferStatus.Pending);
 
     private void Save(Offer offer, DateTimeOffset now)
     {
+        bool wasLive = _offers[offer.Id].IsLive;
         _offers[offer.Id] = offer;
         Record(offer, now);
-        if (offer.Status == OfferStatus.Accepted)
+        if (offer.IsLive || !wasLive) // a late delivery report changes an offer already closed
         {
             return;
         }
 
         _offerByCourier.Remove(offer.Courier);
-        if (offer.Status != OfferStatus.Completed)
+        if (offer.Status is OfferStatus.Declined or OfferStatus.Expired)
         {
             _offerByOrder.Remove(offer.Order);
         }
@@ -203,9 +274,14 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
     private void Forget(OfferId id)
     {
         _offers.Remove(id, out Offer offer);
-        if (offer.Status == OfferStatus.Completed)
+        if (offer.Status is OfferStatus.Declined or OfferStatus.Expired)
         {
-            _offerByOrder.Remove(offer.Order);
+            return; // the order lives on
+        }
+
+        _offerByOrder.Remove(offer.Order);
+        if (offer.Status != OfferStatus.Cancelled) // cancelled orders leave through their own queue
+        {
             _orders.Remove(offer.Order);
         }
     }
@@ -220,4 +296,6 @@ public sealed class InMemoryOfferStore(OfferStoreLimits limits) : IOfferStore, I
             throw new InvalidOperationException("Too many events are waiting for publication.");
         }
     }
+
+    private readonly record struct SavedEntry(Order Order, long Arrival, bool Cancelled);
 }
