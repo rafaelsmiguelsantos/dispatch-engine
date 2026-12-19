@@ -46,11 +46,117 @@ public sealed class ApiTests
         (HttpStatusCode Status, OfferResponse? Offer) accepted = await engine.AnswerAsync(id, "accept", courier: 1);
         Assert.Equal((HttpStatusCode.OK, OfferStatus.Accepted), (accepted.Status, accepted.Offer!.Status));
         Assert.Equal(accepted, await engine.AnswerAsync(id, "accept", courier: 1));
+        Assert.Equal(accepted, await engine.AnswerAsync(id, "", courier: 1)); // just asking
+        Assert.Equal(HttpStatusCode.NotFound, (await engine.AnswerAsync(id, "", courier: 2)).Status);
         Assert.Equal(HttpStatusCode.Conflict, (await engine.AnswerAsync(id, "decline", courier: 1)).Status);
 
         Assert.Equal(OfferStatus.Completed, (await engine.AnswerAsync(id, "complete", courier: 1)).Offer!.Status);
         Assert.Null(await engine.FindOfferAsync(1));
         Assert.Equal(HttpStatusCode.OK, await engine.PlaceAsync(10, order));
+        Assert.Equal(HttpStatusCode.Conflict, await engine.CancelAsync(10));
+    }
+
+    [Fact]
+    public async Task Cancelled_order_disappears_for_the_courier_and_cannot_come_back()
+    {
+        await using var engine = new EngineServer();
+        OrderRequest order = EngineServer.NewOrder();
+        await engine.PlaceAsync(10, order);
+        await engine.ReportAsync(EngineServer.Reading(courier: 1));
+        Guid offer = (await engine.WaitForOfferAsync(1)).Offer.Id;
+        await engine.AnswerAsync(offer, "accept", courier: 1);
+
+        Assert.Equal(HttpStatusCode.NotFound, await engine.CancelAsync(10, store: "another store"));
+        Assert.Equal(HttpStatusCode.NotFound, await engine.CancelAsync(99));
+        Assert.Equal(HttpStatusCode.NoContent, await engine.CancelAsync(10));
+        Assert.Equal(HttpStatusCode.NoContent, await engine.CancelAsync(10));
+
+        Assert.Null(await engine.FindOfferAsync(1));
+        Assert.Equal(OfferStatus.Cancelled, (await engine.AnswerAsync(offer, "", courier: 1)).Offer!.Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await engine.AnswerAsync(offer, "complete", courier: 1)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, await engine.PlaceAsync(10, order));
+    }
+
+    [Fact]
+    public async Task Nobody_acts_without_a_valid_token_or_for_someone_else()
+    {
+        await using var engine = new EngineServer();
+        string store = EngineServer.NewToken("store", "pizzeria");
+        string courier = EngineServer.NewToken("courier", "1");
+        string offer = $"/offers/{Guid.NewGuid()}";
+        (HttpMethod Method, string Path, string? Token, HttpStatusCode Expected)[] cases =
+        [
+            (HttpMethod.Delete, "/orders/1", null, HttpStatusCode.Unauthorized),
+            (HttpMethod.Delete, "/orders/1", "nonsense", HttpStatusCode.Unauthorized),
+            (HttpMethod.Delete, "/orders/1", EngineServer.NewToken("store", "x", TimeSpan.FromMinutes(-10)), HttpStatusCode.Unauthorized),
+            (HttpMethod.Delete, "/orders/1", EngineServer.NewToken("store", "x", key: new byte[32]), HttpStatusCode.Unauthorized),
+            (HttpMethod.Delete, "/orders/1", courier, HttpStatusCode.Forbidden),
+            (HttpMethod.Delete, "/orders/1", EngineServer.NewToken("admin", "x"), HttpStatusCode.Forbidden),
+            (HttpMethod.Delete, "/orders/1", EngineServer.NewToken("store", " "), HttpStatusCode.Forbidden),
+            (HttpMethod.Delete, "/orders/1", store, HttpStatusCode.NotFound),
+            (HttpMethod.Get, "/couriers/1/offer", null, HttpStatusCode.Unauthorized),
+            (HttpMethod.Get, "/couriers/1/offer", store, HttpStatusCode.Forbidden),
+            (HttpMethod.Get, "/couriers/2/offer", courier, HttpStatusCode.Forbidden),
+            (HttpMethod.Get, "/couriers/1/offer", EngineServer.NewToken("courier", "Ana"), HttpStatusCode.Forbidden),
+            (HttpMethod.Get, "/couriers/1/offer", courier, HttpStatusCode.NoContent),
+            (HttpMethod.Get, offer, null, HttpStatusCode.Unauthorized),
+            (HttpMethod.Post, offer + "/accept", null, HttpStatusCode.Unauthorized),
+            (HttpMethod.Post, offer + "/decline", null, HttpStatusCode.Unauthorized),
+            (HttpMethod.Post, offer + "/complete", null, HttpStatusCode.Unauthorized),
+            (HttpMethod.Post, offer + "/complete", store, HttpStatusCode.Forbidden),
+            (HttpMethod.Get, "/health", null, HttpStatusCode.OK),
+        ];
+
+        foreach ((HttpMethod method, string path, string? token, HttpStatusCode expected) in cases)
+        {
+            using HttpResponseMessage response = await engine.SendAsync(method, path, token);
+            Assert.True(expected == response.StatusCode, $"{method} {path} -> {response.StatusCode}, expected {expected}");
+        }
+    }
+
+    [Fact]
+    public async Task Position_stream_belongs_to_one_courier_and_ends_with_the_token()
+    {
+        await using var engine = new EngineServer();
+        Assert.Equal(StatusCode.Unauthenticated, await FailAsync(new Metadata(), courier: 1));
+        Assert.Equal(StatusCode.PermissionDenied, await FailAsync(EngineServer.Courier(1), courier: 2));
+
+        // Expired, but validation forgives five minutes: the stream opens, and closes at once.
+        Assert.Equal(StatusCode.Unauthenticated, await FailAsync(EngineServer.Courier(1, TimeSpan.FromSeconds(-30)), courier: 1));
+
+        async Task<StatusCode> FailAsync(Metadata headers, long courier)
+        {
+            using AsyncClientStreamingCall<PositionReading, ReportSummary> call = engine.Positions.Report(headers, cancellationToken: Token);
+            try
+            {
+                await call.RequestStream.WriteAsync(EngineServer.Reading(courier), Token);
+            }
+            catch (RpcException)
+            {
+                // The server may close before the reading leaves. The status comes with the response.
+            }
+
+            return (await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync)).StatusCode;
+        }
+    }
+
+    [Fact]
+    public async Task Phone_with_the_wrong_time_is_understood_when_it_says_when_it_sent()
+    {
+        await using var engine = new EngineServer();
+        await engine.PlaceAsync(10, EngineServer.NewOrder());
+        PositionReading reading = EngineServer.Reading(1);
+        reading.MeasuredAt = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow.AddHours(-3));
+        reading.SentAt = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow.AddHours(-3).AddSeconds(2));
+        PositionReading backwards = reading.Clone();
+        backwards.SentAt.Seconds -= 60;
+        PositionReading absurd = reading.Clone();
+        absurd.SentAt.Seconds = 253_402_300_799; // the last second of the year 9999
+
+        ReportSummary summary = await engine.ReportAsync(backwards, absurd, reading);
+
+        Assert.Equal((1, 2), (summary.Received, summary.Rejected));
+        await engine.WaitForOfferAsync(1);
     }
 
     [Fact]
@@ -150,10 +256,10 @@ public sealed class ApiTests
 
         foreach ((string path, string body, HttpStatusCode expected) in cases)
         {
-            using var content = new StringContent(body, Encoding.UTF8, "application/json");
-            using HttpResponseMessage response = path == "/comparisons"
-                ? await engine.Http.PostAsync(path, content, Token)
-                : await engine.Http.PutAsync(path, content, Token);
+            using var request = new HttpRequestMessage(path == "/comparisons" ? HttpMethod.Post : HttpMethod.Put, path);
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            request.Headers.Authorization = new("Bearer", EngineServer.NewToken("store", "pizzeria"));
+            using HttpResponseMessage response = await engine.Http.SendAsync(request, Token);
 
             string answer = await response.Content.ReadAsStringAsync(Token);
             Assert.True(expected == response.StatusCode, $"{body[..Math.Min(90, body.Length)]} -> {response.StatusCode}: {answer}");
@@ -168,7 +274,8 @@ public sealed class ApiTests
         List<HttpStatusCode> statuses = [];
         for (int i = 0; i < 6; i++)
         {
-            using HttpResponseMessage response = await engine.Http.GetAsync("/couriers/1/offer", Token);
+            using HttpResponseMessage response = await engine.SendAsync(
+                HttpMethod.Get, "/couriers/1/offer", EngineServer.NewToken("courier", "1"));
             statuses.Add(response.StatusCode);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
@@ -180,7 +287,7 @@ public sealed class ApiTests
         Assert.Equal(3, statuses.TakeWhile(status => status == HttpStatusCode.NoContent).Count());
 
         // The stream of positions does not spend the same budget.
-        Assert.Equal(50, (await engine.ReportAsync(Enumerable.Range(1, 50).Select(n => EngineServer.Reading(1, n)))).Received);
+        Assert.Equal(50, (await engine.ReportAsync([.. Enumerable.Range(1, 50).Select(n => EngineServer.Reading(1, n))])).Received);
     }
 
     [Fact]
@@ -204,7 +311,8 @@ public sealed class ApiTests
     public async Task Open_stream_does_not_hold_the_shutdown_back()
     {
         await using var engine = new EngineServer();
-        using AsyncClientStreamingCall<PositionReading, ReportSummary> call = engine.Positions.Report(cancellationToken: Token);
+        using AsyncClientStreamingCall<PositionReading, ReportSummary> call = engine.Positions.Report(
+            EngineServer.Courier(1), cancellationToken: Token);
         await call.RequestStream.WriteAsync(EngineServer.Reading(1), Token);
         await engine.PlaceAsync(10, EngineServer.NewOrder());
         await engine.WaitForOfferAsync(1); // so the stream is being read
@@ -227,8 +335,9 @@ public sealed class ApiTests
             .GetProperty("components").GetProperty("schemas").GetProperty("Position").GetProperty("properties").GetProperty("latitude");
 
         Assert.Equal(
-            ["/comparisons", "/couriers/{id}/offer", "/offers/{id}/accept", "/offers/{id}/complete", "/offers/{id}/decline", "/orders/{id}"],
+            ["/comparisons", "/couriers/{id}/offer", "/offers/{id}", "/offers/{id}/accept", "/offers/{id}/complete", "/offers/{id}/decline", "/orders/{id}"],
             document.RootElement.GetProperty("paths").EnumerateObject().Select(path => path.Name).Order());
+        Assert.True(document.RootElement.GetProperty("components").GetProperty("securitySchemes").TryGetProperty("Bearer", out _));
         Assert.Equal("number", latitude.GetProperty("type").GetString());
         Assert.Equal(90, latitude.GetProperty("maximum").GetDouble());
     }

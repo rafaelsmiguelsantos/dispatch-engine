@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -14,6 +15,8 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using Xunit;
 
 namespace Dispatch.Integration.Tests;
@@ -24,7 +27,10 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
     public static readonly JsonSerializerOptions Json =
         new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
+    public const string StoreName = "pizzeria";
+
     private static readonly Position Store = new(-23.55, -46.63);
+    private static readonly byte[] SigningKey = [.. Enumerable.Range(1, 32).Select(value => (byte)value)]; // test only
 
     private readonly string? _connectionString;
     private readonly string? _eventsFile;
@@ -70,9 +76,32 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
         MeasuredAt = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow),
     };
 
-    public async Task<ReportSummary> ReportAsync(params IEnumerable<PositionReading> readings)
+    public static string NewToken(string role, string subject, TimeSpan? validity = null, byte[]? key = null) =>
+        new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "tests",
+            Audience = "dispatch",
+            Claims = new Dictionary<string, object> { ["sub"] = subject, ["role"] = role },
+            NotBefore = DateTime.UtcNow.AddHours(-1),
+            Expires = DateTime.UtcNow + (validity ?? TimeSpan.FromMinutes(10)),
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key ?? SigningKey), SecurityAlgorithms.HmacSha256),
+        });
+
+    public static Metadata Courier(long id, TimeSpan? validity = null) =>
+        new() { { "Authorization", "Bearer " + NewToken("courier", $"{id}", validity) } };
+
+    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? token, object? body = null)
     {
-        using AsyncClientStreamingCall<PositionReading, ReportSummary> call = Positions.Report(cancellationToken: Token);
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = token is null ? null : new AuthenticationHeaderValue("Bearer", token);
+        request.Content = body is null ? null : JsonContent.Create(body, body.GetType(), options: Json);
+        return await Http.SendAsync(request, Token);
+    }
+
+    public async Task<ReportSummary> ReportAsync(params PositionReading[] readings)
+    {
+        using AsyncClientStreamingCall<PositionReading, ReportSummary> call =
+            Positions.Report(Courier(readings[0].CourierId), cancellationToken: Token);
         foreach (PositionReading reading in readings)
         {
             await call.RequestStream.WriteAsync(reading, Token);
@@ -82,9 +111,15 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
         return await call.ResponseAsync;
     }
 
-    public async Task<HttpStatusCode> PlaceAsync(long id, OrderRequest order)
+    public async Task<HttpStatusCode> PlaceAsync(long id, OrderRequest order, string store = StoreName)
     {
-        using HttpResponseMessage response = await Http.PutAsJsonAsync($"/orders/{id}", order, Json, Token);
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Put, $"/orders/{id}", NewToken("store", store), order);
+        return response.StatusCode;
+    }
+
+    public async Task<HttpStatusCode> CancelAsync(long id, string store = StoreName)
+    {
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Delete, $"/orders/{id}", NewToken("store", store));
         return response.StatusCode;
     }
 
@@ -104,7 +139,8 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
 
     public async Task<CourierOfferResponse?> FindOfferAsync(long courier)
     {
-        using HttpResponseMessage response = await Http.GetAsync($"/couriers/{courier}/offer", Token);
+        using HttpResponseMessage response = await SendAsync(
+            HttpMethod.Get, $"/couriers/{courier}/offer", NewToken("courier", $"{courier}"));
         return response.StatusCode == HttpStatusCode.NoContent
             ? null
             : await response.Content.ReadFromJsonAsync<CourierOfferResponse>(Json, Token);
@@ -113,8 +149,10 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
     public async Task<(HttpStatusCode Status, OfferResponse? Offer)> AnswerAsync(
         Guid offer, string action, long courier, int version = 1)
     {
-        using HttpResponseMessage response = await Http.PostAsJsonAsync(
-            $"/offers/{offer}/{action}", new AnswerRequest(courier, version), Json, Token);
+        string token = NewToken("courier", $"{courier}");
+        using HttpResponseMessage response = action.Length == 0
+            ? await SendAsync(HttpMethod.Get, $"/offers/{offer}", token)
+            : await SendAsync(HttpMethod.Post, $"/offers/{offer}/{action}", token, new AnswerRequest(version));
         return (response.StatusCode, response.IsSuccessStatusCode
             ? await response.Content.ReadFromJsonAsync<OfferResponse>(Json, Token)
             : null);
@@ -124,6 +162,10 @@ internal sealed class EngineServer : WebApplicationFactory<Program>
     {
         builder.UseSetting("Kestrel:Endpoints:Http:Url", "http://127.0.0.1:0");
         builder.UseSetting("Kestrel:Endpoints:Grpc:Url", "http://127.0.0.1:0");
+        builder.UseSetting("Authentication:Schemes:Bearer:ValidIssuer", "tests");
+        builder.UseSetting("Authentication:Schemes:Bearer:ValidAudiences:0", "dispatch");
+        builder.UseSetting("Authentication:Schemes:Bearer:SigningKeys:0:Issuer", "tests");
+        builder.UseSetting("Authentication:Schemes:Bearer:SigningKeys:0:Value", Convert.ToBase64String(SigningKey));
         builder.UseSetting("ConnectionStrings:Dispatch", _connectionString ?? "");
         builder.UseSetting("Events:File", _eventsFile ?? "");
         builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", _otlpEndpoint ?? "");
