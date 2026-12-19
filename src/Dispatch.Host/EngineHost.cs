@@ -12,7 +12,7 @@ using Npgsql;
 namespace Dispatch.Host;
 
 /// <summary>Puts the engine together. Outside Program so that a test can start exactly what production starts.</summary>
-internal static class EngineHost
+internal static partial class EngineHost
 {
     public static WebApplication Create(string[] args, Action<IServiceCollection>? configure = null)
     {
@@ -25,7 +25,8 @@ internal static class EngineHost
         string? connectionString = builder.Configuration.GetConnectionString("Dispatch");
         bool hasDatabase = !string.IsNullOrEmpty(connectionString);
 
-        var rounds = new RoundOptions();
+        // Only with a database is there something to come back to after a restart.
+        var rounds = new RoundOptions { WarmUp = hasDatabase ? TimeSpan.FromSeconds(5) : TimeSpan.Zero };
         var offers = new OfferOptions();
         offers = offers with { MaxDelivery = builder.Configuration.GetValue("Offers:MaxDelivery", offers.MaxDelivery) };
 
@@ -70,6 +71,8 @@ internal static class EngineHost
         if (hasDatabase)
         {
             services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString!)); // the container disposes it
+            services.AddSingleton<EngineLock>();
+            services.AddHostedService<Turn>(); // first: nobody touches the tables before their turn
             services.AddSingleton<DatabaseMigrator>();
             services.AddHostedService<DatabaseMigration>();
             AddOfferStore<PostgresOfferStore>(services);
@@ -110,8 +113,17 @@ internal static class EngineHost
 
         WebApplication app = builder.Build();
         app.UseDispatchApi();
+        if (!hasDatabase)
+        {
+            LogInMemory(app.Logger);
+        }
+
         return app;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message =
+        "No database configured: orders and offers live in memory and are lost when the engine stops")]
+    private static partial void LogInMemory(ILogger logger);
 
     // Straight lines by default; real streets when there is an OSRM server (Routing__Url).
     private static void AddTravelTimes(IServiceCollection services, string? routingUrl)

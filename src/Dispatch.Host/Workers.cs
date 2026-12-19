@@ -15,6 +15,55 @@ internal sealed class DatabaseMigration(DatabaseMigrator migrator) : IHostedServ
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
+/// <summary>
+/// Nothing after this starts until it is this engine's turn: not the migrations, not the rounds, not the
+/// ports. So a load balancer finds only the active engine, by trying to connect.
+/// </summary>
+internal sealed partial class Turn(EngineLock engineLock, IHostApplicationLifetime lifetime, ILogger<Turn> logger) : BackgroundService
+{
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await engineLock.AcquireAsync(
+            reason =>
+            {
+                if (reason is null)
+                {
+                    LogWaiting();
+                }
+                else
+                {
+                    LogUnreachable(reason.Message);
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+        LogActive();
+        await base.StartAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await engineLock.HoldAsync(stoppingToken).ConfigureAwait(false);
+
+        // Starting over is the simplest way to forget everything. Whoever supervises the process restarts
+        // it, and it comes back as the one that waits.
+        LogLost();
+        Environment.ExitCode = 1;
+        lifetime.StopApplication();
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Another engine is active. Waiting to take over")]
+    private partial void LogWaiting();
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not reach the database; trying again: {Reason}")]
+    private partial void LogUnreachable(string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "This engine is the active one")]
+    private partial void LogActive();
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Another engine took over. Stopping")]
+    private partial void LogLost();
+}
+
 internal sealed class StateRecovery(OfferService offers) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken) => offers.RecoverAsync(cancellationToken).AsTask();

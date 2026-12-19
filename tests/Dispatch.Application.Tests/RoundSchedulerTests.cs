@@ -6,6 +6,28 @@ namespace Dispatch.Application.Tests;
 
 public sealed class RoundSchedulerTests
 {
+    [Fact]
+    public async Task First_round_waits_for_the_couriers_to_reconnect()
+    {
+        var engine = new EngineFixture(new ConstantTravelTimes(60), warmUp: TimeSpan.FromSeconds(5));
+        engine.SeeCourier(1);
+        await engine.PlaceAsync(10);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task loop = engine.Scheduler.RunAsync(stop.Token);
+
+        engine.Clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.Empty(await engine.PendingOffersAsync());
+        for (int i = 0; i < 20 && (await engine.PendingOffersAsync()).Length == 0; i++)
+        {
+            engine.Clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Single(await engine.PendingOffersAsync());
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop);
+    }
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]

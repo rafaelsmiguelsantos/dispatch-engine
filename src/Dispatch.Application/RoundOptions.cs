@@ -5,6 +5,12 @@ public sealed record RoundOptions
     /// <summary>Time between rounds. Longer rounds see more pairs at once; shorter ones answer sooner.</summary>
     public TimeSpan Interval { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Wait before the first round. After a restart the index is empty, and deciding with the first
+    /// couriers to reconnect would give them every order in the city.
+    /// </summary>
+    public TimeSpan WarmUp { get; init; }
+
     /// <summary>How long a round may wait for travel times before giving up.</summary>
     public TimeSpan Budget { get; init; } = TimeSpan.FromMilliseconds(800);
 
