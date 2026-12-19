@@ -38,10 +38,24 @@ flowchart LR
 | Matriz e estado da rodada | Memória, em buffers reaproveitados | Só existem durante a decisão |
 | Pedidos e ofertas | PostgreSQL | Alguém conta com eles: não podem sumir numa queda |
 | Eventos | Outbox, na mesma transação da oferta | Ou os dois são gravados, ou nenhum |
+| Minutos de trajeto vindos do OSRM | Memória, com teto e validade | Perguntar de novo custa pouco |
 
 Sem banco configurado, uma implementação em memória ocupa o lugar do PostgreSQL. Quem garante uma só
 atribuição ativa por pedido e por entregador é o banco, com índices únicos parciais. A memória do motor
 só evita tentativas inúteis, sempre com prazo: se ela errar, o banco recusa.
+
+Os eventos publicados saem do outbox após 7 dias. Pedidos e ofertas ficam: são o histórico.
+
+## Queda do motor
+
+Um segundo motor no mesmo banco espera a vez, parado numa trava do PostgreSQL. Quando o ativo cai, ele lê os
+compromissos, espera 5 s para os celulares reconectarem e começa a decidir. Nunca há dois decidindo de
+propósito; se acontecer por um instante, os índices únicos recusam a segunda oferta.
+
+## Acesso
+
+A identidade vem do token, nunca do corpo da chamada. Loja mexe nos seus pedidos; entregador, na sua posição
+e nas suas ofertas. O motor não guarda senhas nem usuários: só confere a assinatura.
 
 ## Dependências
 

@@ -8,8 +8,25 @@ namespace Dispatch.Application;
 public sealed record ActiveCommitments(IReadOnlyList<Order> OpenOrders, IReadOnlyList<Offer> LiveOffers);
 
 /// <param name="Order">The order as first saved, which may differ from the one just sent.</param>
-/// <param name="NeedsCourier">False once someone has accepted it.</param>
-public readonly record struct SavedOrder(Order Order, bool NeedsCourier);
+/// <param name="NeedsCourier">False once someone has accepted it, or once it was cancelled.</param>
+/// <param name="Cancelled">Whether it was cancelled. A cancelled order never comes back.</param>
+public readonly record struct SavedOrder(Order Order, bool NeedsCourier, bool Cancelled = false);
+
+public enum CancelOutcome
+{
+    /// <summary>The order is cancelled, now or since an earlier call.</summary>
+    Cancelled,
+
+    /// <summary>There is no such order for whoever asked.</summary>
+    NotFound,
+
+    /// <summary>The order was delivered, or should have been.</summary>
+    TooLate,
+}
+
+/// <param name="Outcome">What happened.</param>
+/// <param name="Offer">The offer closed along with the order, if there was one.</param>
+public readonly record struct CancelResult(CancelOutcome Outcome, Offer? Offer = null);
 
 /// <summary>A courier's live offer and the order it is about.</summary>
 public readonly record struct CourierOffer(Offer Offer, Order Order);
@@ -29,7 +46,21 @@ public interface IOfferStore
     ValueTask<ActiveCommitments> LoadActiveAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Saves the offers whose order and courier have no live offer, and skips the others.
+    /// The same, only about these orders and couriers: which of the orders are still open, and the live
+    /// offers that involve any of them.
+    /// </summary>
+    ValueTask<ActiveCommitments> LookUpAsync(
+        IReadOnlyCollection<OrderId> orders, IReadOnlyCollection<CourierId> couriers, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Cancels an order and its live offer together. From then on no offer for it is saved, not even one
+    /// decided a moment before.
+    /// </summary>
+    ValueTask<CancelResult> CancelOrderAsync(
+        OrderId id, string owner, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Saves the offers whose order is open and whose courier is free, and skips the others.
     /// Returns the saved ones.
     /// </summary>
     ValueTask<IReadOnlySet<OfferId>> CreateAsync(
@@ -42,6 +73,6 @@ public interface IOfferStore
     ValueTask<OfferResult> ChangeAsync(
         OfferId id, Func<Offer, OfferResult> change, DateTimeOffset now, CancellationToken cancellationToken);
 
-    /// <summary>Expires the pending offers past their deadline and returns them.</summary>
+    /// <summary>Closes the live offers past their deadline (see <see cref="Offer.Expire"/>) and returns them.</summary>
     ValueTask<IReadOnlyList<Offer>> ExpireAsync(DateTimeOffset now, CancellationToken cancellationToken);
 }

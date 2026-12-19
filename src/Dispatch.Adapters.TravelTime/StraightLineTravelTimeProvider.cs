@@ -27,18 +27,22 @@ public sealed class StraightLineTravelTimeProvider : ITravelTimeProvider
         Memory<int> travelSeconds,
         CancellationToken cancellationToken)
     {
-        Span<int> cells = travelSeconds.Span;
+        Fill(couriers.Span, stores.Span, travelSeconds.Span, cancellationToken);
+        return ValueTask.CompletedTask;
+    }
+
+    internal void Fill(
+        ReadOnlySpan<GeoPoint> couriers, ReadOnlySpan<GeoPoint> stores, Span<int> travelSeconds, CancellationToken cancellationToken)
+    {
         int cell = 0;
-        foreach (GeoPoint store in stores.Span)
+        foreach (GeoPoint store in stores)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (GeoPoint courier in couriers.Span)
+            foreach (GeoPoint courier in couriers)
             {
-                cells[cell++] = TravelSeconds.From(Meters(courier, store) * _secondsPerMeter);
+                travelSeconds[cell++] = TravelSeconds.From(Meters(courier, store) * _secondsPerMeter);
             }
         }
-
-        return ValueTask.CompletedTask;
     }
 
     private static double Meters(GeoPoint a, GeoPoint b)

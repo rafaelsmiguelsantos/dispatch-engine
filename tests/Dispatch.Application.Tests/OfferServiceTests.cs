@@ -146,6 +146,86 @@ public sealed class OfferServiceTests
     }
 
     [Fact]
+    public async Task Accept_saved_whose_answer_was_lost_is_confirmed_on_the_spot()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        _engine.Offers.FailAfter = true;
+
+        OfferResult result = await AcceptAsync(offer);
+        Assert.Equal((OfferOutcome.Ok, OfferStatus.Accepted), (result.Outcome, result.Offer.Status));
+        Assert.Equal(0, _engine.Pending.Count);
+
+        // Well past the hold of the offer itself: the courier is busy because of the delivery.
+        _engine.Clock.Advance(TimeSpan.FromMinutes(5));
+        _engine.SeeCourier(1);
+        await _engine.PlaceAsync(11);
+        Assert.Empty(await _engine.RoundAsync());
+        Assert.Equal(OfferStatus.Accepted, (await _engine.Service.FindAsync(offer.Id, offer.Courier, Token)).Offer.Status);
+        Assert.Equal(OfferResult.NotFound, await _engine.Service.FindAsync(offer.Id, new CourierId(2), Token));
+    }
+
+    [Fact]
+    public async Task Memory_catches_up_with_an_accept_it_never_heard_of()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        DateTimeOffset now = _engine.Clock.GetUtcNow();
+        await _engine.Memory.ChangeAsync(
+            offer.Id, current => current.Accept(offer.Courier, 1, now, now.AddHours(1)), now, Token); // behind its back
+
+        _engine.Clock.Advance(_engine.Options.Validity + _engine.Options.HoldGrace);
+        _engine.SeeCourier(1);
+        _engine.SeeCourier(2);
+        Assert.Equal(1, _engine.Pending.Count);
+
+        await _engine.RoundAsync(); // the store refuses, and that is how memory finds out
+        Assert.Equal(0, _engine.Pending.Count);
+        await _engine.PlaceAsync(11);
+        await _engine.PlaceAsync(12);
+        Assert.Equal([2], (await _engine.RoundAsync()).Select(pair => pair.Courier)); // courier 1 is delivering
+    }
+
+    [Fact]
+    public async Task Cancelled_order_leaves_and_the_courier_gets_another()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await AcceptAsync(offer);
+        await _engine.PlaceAsync(11);
+        Assert.Equal(CancelOutcome.NotFound, await CancelAsync(10, "someone else"));
+        Assert.Equal(CancelOutcome.Cancelled, await CancelAsync(10));
+        Assert.Equal(CancelOutcome.Cancelled, await CancelAsync(10));
+
+        Assert.Equal([(11, 1)], await _engine.RoundAsync());
+        Assert.Equal(AddOrderResult.Cancelled, await _engine.PlaceAsync(10));
+
+        Assert.Equal(CancelOutcome.Cancelled, await CancelAsync(11));
+        Assert.Equal(0, _engine.Pending.Count);
+        Assert.Empty(await _engine.RoundAsync());
+
+        Task<CancelOutcome> CancelAsync(long id, string owner = "") =>
+            _engine.Service.CancelOrderAsync(new OrderId(id), owner, Token).AsTask();
+    }
+
+    [Fact]
+    public async Task Delivery_never_reported_gives_the_courier_back_at_the_deadline()
+    {
+        Offer offer = await _engine.OfferAsync(10, courier: 1);
+        await AcceptAsync(offer);
+        _engine.Clock.Advance(_engine.Options.MaxDelivery);
+        _engine.SeeCourier(1);
+        await _engine.PlaceAsync(11);
+        Assert.Empty(await _engine.RoundAsync());
+
+        Assert.Equal(1, await _engine.Service.ExpireAsync(Token));
+        Assert.Equal([(11, 1)], await _engine.RoundAsync());
+
+        // The late report must not free someone who already has another offer.
+        Assert.Equal(OfferOutcome.Ok, (await _engine.Service.CompleteAsync(offer.Id, offer.Courier, Token)).Outcome);
+        await _engine.PlaceAsync(12);
+        _engine.Offers.OnCreated = () => throw new InvalidOperationException("The courier went back to the rounds.");
+        Assert.Equal([(11, 1)], await _engine.RoundAsync());
+    }
+
+    [Fact]
     public async Task Restart_continues_where_it_stopped()
     {
         Offer accepted = await _engine.OfferAsync(10, courier: 1);

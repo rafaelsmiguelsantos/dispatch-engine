@@ -13,6 +13,9 @@ public interface IEventLog
 
     ValueTask MarkPublishedAsync(
         IReadOnlyList<DispatchEvent> events, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>Deletes at most <paramref name="max"/> events published before the given time. Returns how many.</summary>
+    ValueTask<int> DeletePublishedAsync(DateTimeOffset before, int max, CancellationToken cancellationToken);
 }
 
 /// <summary>Output port: the outside world. It may receive the same event twice.</summary>

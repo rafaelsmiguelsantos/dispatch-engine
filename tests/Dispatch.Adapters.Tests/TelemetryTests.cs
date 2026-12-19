@@ -24,7 +24,7 @@ public sealed class TelemetryTests : IDisposable
             .AddSingleton(new PendingOrders(capacity: 10))
             .AddSingleton(new H3PositionStore(TimeProvider.System, new PositionStoreOptions { Capacity = 10 }))
             .AddSingleton(provider => new PositionIngestion(provider.GetRequiredService<IPositionStore>(), capacity: 10))
-            .AddDispatchTelemetry<H3PositionStore, FakeSink, FakeSink>(new ConfigurationBuilder().Build())
+            .AddDispatchTelemetry<H3PositionStore, FakeSink, FakeSink, FakeSink>(new ConfigurationBuilder().Build())
             .BuildServiceProvider();
         IMeterFactory factory = _services.GetRequiredService<IMeterFactory>();
 
@@ -63,6 +63,19 @@ public sealed class TelemetryTests : IDisposable
         Assert.Equal((64, 1), (_totals["dispatch.decision.allocated"], _totals["dispatch.decision.measured"]));
         Assert.Equal((6, 180, 60), (_totals["dispatch.pairs"], _totals["dispatch.pairs.food_wait"], _totals["dispatch.pairs.courier_wait"]));
         Assert.Equal(1, _totals["dispatch.round.failures"]);
+    }
+
+    [Fact]
+    public void Travel_times_are_counted_by_source_and_still_reach_the_listener()
+    {
+        ITravelTimeListener listener = _services.GetRequiredService<ITravelTimeListener>();
+        listener.Answered(routed: 5, estimated: 2);
+        listener.RoutingFailed(new TimeoutException());
+
+        Assert.Equal((5, 2, 1), _sink.Travel);
+        Assert.Equal(5, _totals["dispatch.travel_times routed"]);
+        Assert.Equal(2, _totals["dispatch.travel_times estimated"]);
+        Assert.Equal(1, _totals["dispatch.routing.failures"]);
     }
 
     [Fact]
@@ -122,8 +135,15 @@ public sealed class TelemetryTests : IDisposable
         _totals[key] = _totals.GetValueOrDefault(key) + value;
     }
 
-    private sealed class FakeSink : IRoundListener, IEventPublisher
+    private sealed class FakeSink : IRoundListener, ITravelTimeListener, IEventPublisher
     {
+        public (int Routed, int Estimated, int Failures) Travel { get; private set; }
+
+        public void Answered(int routed, int estimated) =>
+            Travel = (Travel.Routed + routed, Travel.Estimated + estimated, Travel.Failures);
+
+        public void RoutingFailed(Exception exception) => Travel = Travel with { Failures = Travel.Failures + 1 };
+
         public bool Broken { get; set; }
 
         public int Rounds { get; private set; }

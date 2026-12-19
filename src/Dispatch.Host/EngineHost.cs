@@ -12,7 +12,7 @@ using Npgsql;
 namespace Dispatch.Host;
 
 /// <summary>Puts the engine together. Outside Program so that a test can start exactly what production starts.</summary>
-internal static class EngineHost
+internal static partial class EngineHost
 {
     public static WebApplication Create(string[] args, Action<IServiceCollection>? configure = null)
     {
@@ -20,18 +20,24 @@ internal static class EngineHost
         const int PendingOrdersCapacity = 5_000;
         TimeSpan maxTravel = TimeSpan.FromMinutes(30);
 
-        var rounds = new RoundOptions();
-        var offers = new OfferOptions();
-
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
         IServiceCollection services = builder.Services;
+        string? connectionString = builder.Configuration.GetConnectionString("Dispatch");
+        bool hasDatabase = !string.IsNullOrEmpty(connectionString);
 
-        services.AddSingleton(TimeProvider.System);
+        // Only with a database is there something to come back to after a restart.
+        var rounds = new RoundOptions { WarmUp = hasDatabase ? TimeSpan.FromSeconds(5) : TimeSpan.Zero };
+        var offers = new OfferOptions();
+        offers = offers with { MaxDelivery = builder.Configuration.GetValue("Offers:MaxDelivery", offers.MaxDelivery) };
+
+        services.AddSingleton(new SteadyClock(TimeProvider.System));
+        services.AddSingleton<TimeProvider>(provider => provider.GetRequiredService<SteadyClock>());
         services.AddSingleton(rounds);
         services.AddSingleton(offers);
         services.AddSingleton(new PositionStoreOptions());
         services.AddSingleton<H3PositionStore>();
-        services.AddSingleton<ITravelTimeProvider>(new StraightLineTravelTimeProvider());
+        services.AddSingleton<LoggingTravelTimeListener>();
+        AddTravelTimes(services, builder.Configuration["Routing:Url"]);
         services.AddSingleton<LoggingRoundListener>();
         services.AddSingleton(new PendingOrders(PendingOrdersCapacity));
         services.AddSingleton(provider => new PositionIngestion(
@@ -51,18 +57,26 @@ internal static class EngineHost
         services.AddSingleton<OfferService>();
         services.AddSingleton<RoundScheduler>();
         services.AddSingleton<PolicyComparison>();
+        services.AddSingleton(new EventCleanupOptions
+        {
+            Retention = builder.Configuration.GetValue("Events:Retention", new EventCleanupOptions().Retention),
+        });
+        services.AddSingleton<EventCleanup>();
         services.AddSingleton(provider => new EventRelay(
             provider.GetRequiredService<IEventLog>(),
             provider.GetRequiredService<IEventPublisher>(),
             provider.GetRequiredService<TimeProvider>()));
 
         // Memory by default; PostgreSQL when there is a connection string (ConnectionStrings__Dispatch).
-        if (builder.Configuration.GetConnectionString("Dispatch") is { Length: > 0 } connectionString)
+        if (hasDatabase)
         {
-            services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString)); // the container disposes it
+            services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString!)); // the container disposes it
+            services.AddSingleton<EngineLock>();
+            services.AddHostedService<Turn>(); // first: nobody touches the tables before their turn
             services.AddSingleton<DatabaseMigrator>();
             services.AddHostedService<DatabaseMigration>();
             AddOfferStore<PostgresOfferStore>(services);
+            services.AddHostedService<EventCleanupWorker>();
         }
         else
         {
@@ -73,13 +87,17 @@ internal static class EngineHost
         // Events go to the log by default; to a file when there is a path (Events__File).
         if (builder.Configuration["Events:File"] is { Length: > 0 } eventsFile)
         {
-            services.AddSingleton(_ => new JsonLinesEventPublisher(eventsFile));
-            services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, JsonLinesEventPublisher>(builder.Configuration);
+            var rotation = new FileRotation();
+            rotation = new FileRotation(
+                builder.Configuration.GetValue("Events:MaxFileBytes", rotation.MaxFileBytes),
+                builder.Configuration.GetValue("Events:MaxFiles", rotation.MaxFiles));
+            services.AddSingleton(_ => new JsonLinesEventPublisher(eventsFile, rotation));
+            services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, LoggingTravelTimeListener, JsonLinesEventPublisher>(builder.Configuration);
         }
         else
         {
             services.AddSingleton<LoggingEventPublisher>();
-            services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, LoggingEventPublisher>(builder.Configuration);
+            services.AddDispatchTelemetry<H3PositionStore, LoggingRoundListener, LoggingTravelTimeListener, LoggingEventPublisher>(builder.Configuration);
         }
 
         services.AddHostedService<StateRecovery>();
@@ -87,6 +105,7 @@ internal static class EngineHost
         services.AddHostedService<RoundSchedulerWorker>();
         services.AddHostedService<OfferExpiryWorker>();
         services.AddHostedService<EventRelayWorker>();
+        services.AddHostedService<ClockWatcher>();
 
         services.AddDispatchApi();
 
@@ -94,7 +113,38 @@ internal static class EngineHost
 
         WebApplication app = builder.Build();
         app.UseDispatchApi();
+        if (!hasDatabase)
+        {
+            LogInMemory(app.Logger);
+        }
+
         return app;
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message =
+        "No database configured: orders and offers live in memory and are lost when the engine stops")]
+    private static partial void LogInMemory(ILogger logger);
+
+    // Straight lines by default; real streets when there is an OSRM server (Routing__Url).
+    private static void AddTravelTimes(IServiceCollection services, string? routingUrl)
+    {
+        var estimates = new StraightLineTravelTimeProvider();
+        if (string.IsNullOrEmpty(routingUrl))
+        {
+            services.AddSingleton<ITravelTimeProvider>(estimates);
+            return;
+        }
+
+        const string Client = "routing";
+        services
+            .AddHttpClient(Client, client => client.BaseAddress = new Uri(routingUrl.TrimEnd('/') + "/"))
+            .RemoveAllLoggers(); // the address has the couriers' positions, and there is one per round
+        services.AddSingleton<ITravelTimeProvider>(provider => new OsrmTravelTimeProvider(
+            () => provider.GetRequiredService<IHttpClientFactory>().CreateClient(Client),
+            estimates,
+            provider.GetRequiredService<ITravelTimeListener>(),
+            provider.GetRequiredService<TimeProvider>(),
+            new RoutingOptions()));
     }
 
     // One instance behind both ports: the offers and their events share the same transaction.

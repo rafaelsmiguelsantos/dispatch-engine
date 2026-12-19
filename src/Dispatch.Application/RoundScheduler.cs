@@ -51,8 +51,13 @@ public sealed class RoundScheduler
     }
 
     /// <summary>Runs until cancelled. A failed round is reported and the loop goes on.</summary>
-    public Task RunAsync(CancellationToken cancellationToken) => PeriodicLoop.RunAsync(
-        _options.Interval, _clock, token => RunRoundAsync(token).AsTask(), _listener.RoundFailed, cancellationToken);
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        await Task.Delay(_options.WarmUp, _clock, cancellationToken).ConfigureAwait(false);
+        await PeriodicLoop.RunAsync(
+            _options.Interval, _clock, token => RunRoundAsync(token).AsTask(), _listener.RoundFailed, cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     /// <summary>Runs a single round. Not reentrant. Returns how many offers it created.</summary>
     public async ValueTask<int> RunRoundAsync(CancellationToken cancellationToken)

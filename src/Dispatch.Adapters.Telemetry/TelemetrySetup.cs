@@ -13,10 +13,11 @@ public static class TelemetrySetup
     /// Measures positions, rounds and events around the given implementations. Nothing leaves the process
     /// unless the standard OTEL_EXPORTER_OTLP_ENDPOINT says where to.
     /// </summary>
-    public static IServiceCollection AddDispatchTelemetry<TPositions, TListener, TPublisher>(
+    public static IServiceCollection AddDispatchTelemetry<TPositions, TListener, TTravelTimes, TPublisher>(
         this IServiceCollection services, IConfiguration configuration)
         where TPositions : class, IPositionStore
         where TListener : class, IRoundListener
+        where TTravelTimes : class, ITravelTimeListener
         where TPublisher : class, IEventPublisher
     {
         services.AddSingleton<EngineMetrics>();
@@ -24,6 +25,8 @@ public static class TelemetrySetup
             provider.GetRequiredService<TPositions>(), provider.GetRequiredService<IMeterFactory>()));
         services.AddSingleton<IRoundListener>(provider => new MeteredRoundListener(
             provider.GetRequiredService<TListener>(), provider.GetRequiredService<EngineMetrics>()));
+        services.AddSingleton<ITravelTimeListener>(provider => new MeteredTravelTimeListener(
+            provider.GetRequiredService<TTravelTimes>(), provider.GetRequiredService<EngineMetrics>()));
         services.AddSingleton<IEventPublisher>(provider => new MeteredEventPublisher(
             provider.GetRequiredService<TPublisher>(), provider.GetRequiredService<EngineMetrics>()));
 

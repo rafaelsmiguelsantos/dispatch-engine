@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Dispatch.Application;
 using Dispatch.Domain;
 using Microsoft.AspNetCore.Builder;
@@ -16,14 +17,31 @@ internal static class Endpoints
         routes.MapPut("/orders/{id:long}", PlaceOrderAsync)
             .WithTags("Orders")
             .WithSummary("Send an order")
-            .WithDescription("The id is the idempotency key: 201 the first time, 200 if repeated, 409 if it belongs to another order.")
+            .WithDescription("The id is the idempotency key: 201 the first time, 200 if repeated, 409 if it belongs to another order or was cancelled.")
             .ProducesProblem(StatusCodes.Status409Conflict)
-            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
+            .For(Access.Store);
 
-        routes.MapGet("/couriers/{id:long}/offer", FindOfferAsync)
+        routes.MapDelete("/orders/{id:long}", CancelOrderAsync)
+            .WithTags("Orders")
+            .WithSummary("Cancel an order")
+            .WithDescription("Possible until the delivery, even with a courier on the way. Repeating it is safe. 409 if it was delivered.")
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .For(Access.Store);
+
+        routes.MapGet("/couriers/{id:long}/offer", FindCurrentAsync)
             .WithTags("Offers")
             .WithSummary("What this courier has to do now")
-            .WithDescription("An offer to answer or an accepted delivery. 204 if there is nothing.");
+            .WithDescription("An offer to answer or an accepted delivery. 204 if there is nothing, for instance because the order was cancelled.")
+            .For(Access.Courier);
+
+        routes.MapGet("/offers/{id:guid}", FindOfferAsync)
+            .WithTags("Offers")
+            .WithSummary("How an offer ended up")
+            .WithDescription("For a courier who answered and lost the connection before hearing back.")
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .For(Access.Courier);
 
         MapOffer("/accept", "Accept an offer", AcceptAsync);
         MapOffer("/decline", "Decline an offer", DeclineAsync);
@@ -31,12 +49,14 @@ internal static class Endpoints
             .WithTags("Offers")
             .WithSummary("Report the delivery")
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .For(Access.Courier);
 
         routes.MapPost("/comparisons", CompareAsync)
             .WithTags("Comparisons")
             .WithSummary("Compare greedy and matching")
-            .WithDescription("Decides over the given travel times. Touches no real order or courier.");
+            .WithDescription("Decides over the given travel times. Touches no real order or courier, so it needs no token.")
+            .AllowAnonymous();
 
         void MapOffer(string action, string summary, Delegate handler) => routes
             .MapPost("/offers/{id:guid}" + action, handler)
@@ -45,11 +65,17 @@ internal static class Endpoints
             .WithDescription("Repeating it returns the same result. 410 after the deadline, 409 if the offer is in another state.")
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict)
-            .ProducesProblem(StatusCodes.Status410Gone);
+            .ProducesProblem(StatusCodes.Status410Gone)
+            .For(Access.Courier);
     }
 
+    private static void For(this RouteHandlerBuilder route, string policy) => route
+        .RequireAuthorization(policy)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
     private static async Task<Results<Created<OrderResponse>, Ok<OrderResponse>, ValidationProblem, ProblemHttpResult>> PlaceOrderAsync(
-        long id, OrderRequest request, OrderIntake intake, TimeProvider clock, ApiOptions options, HttpResponse response)
+        long id, OrderRequest request, ClaimsPrincipal user, OrderIntake intake, TimeProvider clock, ApiOptions options, HttpResponse response)
     {
         // Besides being nonsense, a date centuries away would overflow the seconds used by the matching.
         if ((request.FoodReadyAt - clock.GetUtcNow()).Duration() > options.MaxReadyDistance)
@@ -62,7 +88,7 @@ internal static class Endpoints
 
         var store = new GeoPoint(request.Store.Latitude, request.Store.Longitude);
         AddOrderResult result = await intake
-            .PlaceAsync(new Order(new OrderId(id), store, request.FoodReadyAt), CancellationToken.None)
+            .PlaceAsync(new Order(new OrderId(id), store, request.FoodReadyAt, user.Identity!.Name!), CancellationToken.None)
             .ConfigureAwait(false);
         var body = new OrderResponse(id, request.Store, request.FoodReadyAt);
         switch (result)
@@ -72,7 +98,9 @@ internal static class Endpoints
             case AddOrderResult.Duplicate:
                 return TypedResults.Ok(body);
             case AddOrderResult.Conflict:
-                return Problem(StatusCodes.Status409Conflict, "This id belongs to an order with other data.");
+                return Problem(StatusCodes.Status409Conflict, "This id belongs to another order.");
+            case AddOrderResult.Cancelled:
+                return Problem(StatusCodes.Status409Conflict, "This order was cancelled. Send a new one with another id.");
             default:
                 response.Headers.RetryAfter = "1";
                 return Problem(
@@ -81,9 +109,24 @@ internal static class Endpoints
         }
     }
 
-    private static async Task<Results<Ok<CourierOfferResponse>, NoContent>> FindOfferAsync(
-        long id, OfferService offers, CancellationToken cancellationToken)
+    private static async Task<Results<NoContent, ProblemHttpResult>> CancelOrderAsync(
+        long id, ClaimsPrincipal user, OfferService offers) => await offers
+            .CancelOrderAsync(new OrderId(id), user.Identity!.Name!, CancellationToken.None)
+            .ConfigureAwait(false) switch
+        {
+            CancelOutcome.Cancelled => TypedResults.NoContent(),
+            CancelOutcome.NotFound => Problem(StatusCodes.Status404NotFound, "This store has no such order."),
+            _ => Problem(StatusCodes.Status409Conflict, "The delivery is over."),
+        };
+
+    private static async Task<Results<Ok<CourierOfferResponse>, NoContent, ForbidHttpResult>> FindCurrentAsync(
+        long id, ClaimsPrincipal user, OfferService offers, CancellationToken cancellationToken)
     {
+        if (user.Id() != new CourierId(id))
+        {
+            return TypedResults.Forbid();
+        }
+
         if (await offers.FindCurrentAsync(new CourierId(id), cancellationToken).ConfigureAwait(false) is not { } current)
         {
             return TypedResults.NoContent();
@@ -96,19 +139,24 @@ internal static class Endpoints
             current.Order.FoodReadyAt));
     }
 
+    private static async Task<Results<Ok<OfferResponse>, ProblemHttpResult>> FindOfferAsync(
+        Guid id, ClaimsPrincipal user, OfferService offers, CancellationToken cancellationToken) => ToHttp(await offers
+            .FindAsync(new OfferId(id), user.Id(), cancellationToken)
+            .ConfigureAwait(false));
+
     private static async Task<Results<Ok<OfferResponse>, ProblemHttpResult>> AcceptAsync(
-        Guid id, AnswerRequest request, OfferService offers) => ToHttp(await offers
-            .AcceptAsync(new OfferId(id), new CourierId(request.CourierId), request.Version, CancellationToken.None)
+        Guid id, AnswerRequest request, ClaimsPrincipal user, OfferService offers) => ToHttp(await offers
+            .AcceptAsync(new OfferId(id), user.Id(), request.Version, CancellationToken.None)
             .ConfigureAwait(false));
 
     private static async Task<Results<Ok<OfferResponse>, ProblemHttpResult>> DeclineAsync(
-        Guid id, AnswerRequest request, OfferService offers) => ToHttp(await offers
-            .DeclineAsync(new OfferId(id), new CourierId(request.CourierId), request.Version, CancellationToken.None)
+        Guid id, AnswerRequest request, ClaimsPrincipal user, OfferService offers) => ToHttp(await offers
+            .DeclineAsync(new OfferId(id), user.Id(), request.Version, CancellationToken.None)
             .ConfigureAwait(false));
 
     private static async Task<Results<Ok<OfferResponse>, ProblemHttpResult>> CompleteAsync(
-        Guid id, CompletionRequest request, OfferService offers) => ToHttp(await offers
-            .CompleteAsync(new OfferId(id), new CourierId(request.CourierId), CancellationToken.None)
+        Guid id, ClaimsPrincipal user, OfferService offers) => ToHttp(await offers
+            .CompleteAsync(new OfferId(id), user.Id(), CancellationToken.None)
             .ConfigureAwait(false));
 
     private static async Task<Ok<ComparisonResponse[]>> CompareAsync(

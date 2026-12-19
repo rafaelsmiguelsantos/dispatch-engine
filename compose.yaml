@@ -2,10 +2,17 @@
 name: dispatch-engine
 
 services:
-  engine:
+  engine: &engine
     build: .
+    restart: unless-stopped
     environment:
       ConnectionStrings__Dispatch: Host=postgres;Username=dispatch;Password=dispatch;Database=dispatch
+      # Tokens come from "dotnet user-jwts". Its key, the one without a value here, is read from the variable
+      # with the same name in your terminal. Without it every protected call gets 401.
+      Authentication__Schemes__Bearer__ValidIssuer: dotnet-user-jwts
+      Authentication__Schemes__Bearer__ValidAudiences__0: http://localhost:5080
+      Authentication__Schemes__Bearer__SigningKeys__0__Issuer: dotnet-user-jwts
+      Authentication__Schemes__Bearer__SigningKeys__0__Value:
       OTEL_SERVICE_NAME: dispatch-engine
       OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
@@ -16,6 +23,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # Waits for its turn, and takes over when the other engine stops. Only with "--profile standby".
+  standby:
+    <<: *engine
+    profiles: [standby]
+    ports:
+      - "127.0.0.1:5090:5080"
+      - "127.0.0.1:5091:5081"
+    healthcheck:
+      disable: true # while it waits it does not listen, and that is healthy
 
   postgres:
     image: postgres:18.7-alpine

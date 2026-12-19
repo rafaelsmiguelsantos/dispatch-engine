@@ -13,12 +13,15 @@ public sealed record OrderRequest(Position Store, DateTimeOffset FoodReadyAt);
 
 public sealed record OrderResponse(long Id, Position Store, DateTimeOffset FoodReadyAt);
 
-/// <param name="CourierId">Who is answering.</param>
 /// <param name="Version">The version of the offer the courier saw.</param>
-public sealed record AnswerRequest(long CourierId, int Version);
+public sealed record AnswerRequest(int Version);
 
-public sealed record CompletionRequest(long CourierId);
-
+/// <param name="Id">Identifies the offer.</param>
+/// <param name="OrderId">What has to be delivered.</param>
+/// <param name="CourierId">Who was asked.</param>
+/// <param name="Status">Where it is in its life cycle.</param>
+/// <param name="Version">To be sent back with the answer.</param>
+/// <param name="ExpiresAt">Deadline to answer while pending, and to deliver once accepted.</param>
 public sealed record OfferResponse(
     Guid Id, long OrderId, long CourierId, OfferStatus Status, int Version, DateTimeOffset ExpiresAt)
 {

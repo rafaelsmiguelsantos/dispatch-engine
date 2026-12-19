@@ -16,7 +16,7 @@ Acompanha o artigo "Como o iFood encontra um entregador?", da newsletter
 
 A [maquete interativa](https://claude.ai/artifact/SZGdrYfHS2vtECb9gfZ6fJ) mostra cada etapa e como uma entrega trabalho para a outra; há uma
 cópia em [`docs/index.html`](docs/index.html). Ela é o desenho da solução, e algumas peças ficaram de fora do
-código: motor de rotas (OSRM), com cache e circuit breaker, Kafka e Dapper, trocado por Npgsql puro.
+código: Kafka e Dapper, trocado por Npgsql puro.
 
 ## Rode em 60 segundos
 
@@ -82,12 +82,28 @@ dotnet run --project src/Dispatch.Host
 
 (Em bash, `export ConnectionStrings__Dispatch="..."`.) As tabelas são criadas na subida.
 
+### Ruas de verdade
+
+Por padrão o trajeto é uma linha reta com fator de desvio. Com um servidor
+[OSRM](https://github.com/Project-OSRM/osrm-backend) no ar, com o mapa da sua região, informe o endereço:
+
+```
+$env:Routing__Url = "http://localhost:5000"
+```
+
+O motor passa a considerar mão única, rio e ponte. Cada rodada parte da linha reta e troca pelo que as
+rotas sabem. Se o OSRM demora mais de 500 ms ou cai, a rodada decide com a linha reta; depois de 3 falhas
+seguidas, o motor espera 10 s antes de perguntar de novo. As respostas ficam guardadas por até 10 min, por
+quadrados de cerca de 110 m. **Trânsito só entra se os dados do OSRM o tiverem**: o mapa puro não tem.
+
 ## A API
 
 | Chamada | O que faz |
 |---|---|
 | `PUT /orders/{id}` | Envia um pedido |
+| `DELETE /orders/{id}` | Cancela o pedido, mesmo com entregador a caminho. 409 se já foi entregue |
 | `GET /couriers/{id}/offer` | O que o entregador tem para fazer: oferta a responder ou entrega aceita. 204 se nada |
+| `GET /offers/{id}` | Como a oferta terminou, para quem respondeu e perdeu a conexão |
 | `POST /offers/{id}/accept` e `/decline` | Responde à oferta |
 | `POST /offers/{id}/complete` | Informa a entrega |
 | `POST /comparisons` | Compara guloso e matching sobre tempos informados. Não mexe em nada real |
@@ -98,8 +114,8 @@ HTTP está em `/openapi/v1.json` e o gRPC em
 [`positions.proto`](src/Dispatch.Adapters.Api/Protos/positions.proto).
 
 - **Repetir é seguro.** O id do pedido é a chave de idempotência: 201 na primeira vez, 200 na
-  repetição, 409 se o id já pertence a um pedido com outros dados. Aceite, recusa e entrega repetidos
-  devolvem o mesmo resultado.
+  repetição, 409 se o id já pertence a outro pedido ou foi cancelado. Aceite, recusa, entrega e cancelamento
+  repetidos devolvem o mesmo resultado. Se o banco estiver fora, a resposta é 503: basta repetir.
 - **Validação na borda.** Coordenada impossível, campo ausente ou horário a mais de 24 h viram 400,
   com o motivo. Nada inválido chega ao motor.
 - **Limite de taxa.** 50 chamadas por segundo por endereço, com folga para rajadas de 100. Acima
@@ -107,8 +123,33 @@ HTTP está em `/openapi/v1.json` e o gRPC em
 - **Posições não têm esse limite.** Se o motor atrasa, ele para de ler, e o HTTP/2 faz quem envia
   esperar. A memória não cresce.
 
-> **Não há autenticação.** Quem souber o número de um entregador responde por ele. Por isso as portas
-> só abrem em `localhost`; não exponha o motor como está.
+### Quem pode o quê
+
+Toda chamada precisa de um token JWT, menos `/comparisons`, `/health` e o contrato OpenAPI. A identidade
+vem sempre do token, nunca do corpo da chamada:
+
+| `role` | `sub` | Pode |
+|---|---|---|
+| `store` | nome da loja | Enviar pedidos e cancelar os **seus** |
+| `courier` | número do entregador | Enviar a **sua** posição, ver e responder as **suas** ofertas |
+
+Para desenvolver, a ferramenta do .NET emite tokens com uma chave local, guardada fora do repositório:
+
+```
+dotnet user-jwts create --project src/Dispatch.Host --role store --name pizzaria
+dotnet user-jwts create --project src/Dispatch.Host --role courier --name 1
+```
+
+Envie em `Authorization: Bearer <token>`; no gRPC, no metadado de mesmo nome. Para os tokens valerem no
+Docker Compose, veja a chave com `dotnet user-jwts key --project src/Dispatch.Host` e ponha o valor na
+variável `Authentication__Schemes__Bearer__SigningKeys__0__Value` antes de subir.
+
+Em produção, aponte para o seu provedor de identidade: `Authentication__Schemes__Bearer__Authority` e
+`Authentication__Schemes__Bearer__ValidAudiences__0`. Sem nada configurado, nenhum token vale: esquecer
+fecha a API, não abre.
+
+> **O motor fala sem criptografia.** Fora da sua máquina, ponha um proxy com TLS na frente; sem isso, um
+> token pode ser copiado no caminho. Um token vale até vencer, então prefira os de vida curta.
 
 ## Como decide
 
@@ -140,18 +181,20 @@ sem a prioridade, e até maior que o do guloso: é o preço de não abandonar ni
 4. Para esses pedidos, o índice devolve os entregadores livres na célula da loja e nos 3 anéis
    vizinhos. Se não couber todo mundo, cada loja tem uma cota mínima.
 5. O **provedor de trajeto** responde os minutos. Acima de 30 min, o par é inviável. Se a resposta
-   não chegar em 800 ms, a rodada é abandonada e a próxima tenta de novo.
+   não chegar em 800 ms, a rodada é abandonada e a próxima tenta de novo. O OSRM nunca chega a isso:
+   desiste em 500 ms e cede lugar à linha reta.
 6. O **matching** decide. Cada par vira uma **oferta**, e o pedido e o entregador saem das próximas
    rodadas enquanto ela estiver de pé.
 
-Há dois provedores de trajeto: matriz informada e linha reta (Haversine × fator de desvio).
+Há três provedores de trajeto: matriz informada, linha reta (Haversine × fator de desvio) e OSRM.
 
 ## O ciclo de uma oferta
 
 ```
 Pendente ── aceite ──> Aceita ── entrega ──> Concluída
-   ├────── recusa ───> Recusada
-   └────── 30 s ─────> Expirada
+   ├────── recusa ───> Recusada │                 ↑ aviso atrasado
+   ├────── 30 s ─────> Expirada └──── 2 h ───> Não confirmada
+   └── cancelamento ─> Cancelada   (vale também para a aceita)
 ```
 
 - **Oferta aceita é a atribuição.** Não há uma segunda tabela para manter em acordo com a primeira.
@@ -160,6 +203,9 @@ Pendente ── aceite ──> Aceita ── entrega ──> Concluída
 - **Recusa ou expiração** devolve o pedido à próxima rodada, no mesmo lugar da fila. O mesmo
   entregador só volta a ser consultado sobre aquele pedido após 2 min; sem isso, o matching
   escolheria a mesma pessoa para sempre.
+- **Entrega sem notícia** vira "não confirmada" após 2 h (`Offers__MaxDelivery`): o entregador fica livre e
+  sai um evento. O pedido **não** é ofertado de novo, porque a comida pode ter chegado.
+- **Cancelar** libera o entregador na hora. Ele descobre ao consultar o que tem para fazer.
 
 ### Duas garantias
 
@@ -173,25 +219,57 @@ resultado.
 consome deve ignorar repetidos pelo par oferta e versão. A publicação vai para o log ou, com
 `Events__File` definido, para um arquivo JSONL: um evento por linha, só de acréscimo.
 
+**O disco não enche de eventos.** Os já publicados saem da tabela `outbox` após 7 dias (`Events__Retention`),
+em lotes pequenos. O arquivo é trocado ao chegar a 100 MB, e ficam os 10 últimos (`Events__MaxFileBytes` e
+`Events__MaxFiles`). Um evento ainda não publicado nunca é apagado.
+
 ### Banco e memória
 
 O banco guarda a verdade. A memória guarda só **reservas com prazo**. Se a conexão cair entre gravar
 e responder, a reserva vence sozinha e o pedido volta; se a memória estiver atrasada, o banco recusa
 a oferta. Ao reiniciar, o motor lê do banco os pedidos abertos e as ofertas vivas.
 
-Sem banco, pedidos e ofertas se perdem quando o processo para.
+Sem banco, pedidos e ofertas se perdem quando o processo para, e o motor avisa isso no log ao subir.
+
+### Instância reserva
+
+Dois motores no mesmo PostgreSQL não dividem o trabalho: um decide, o outro espera. Para ver:
+
+```
+docker compose --profile standby up -d --wait --build
+docker compose kill engine
+```
+
+O segundo, na porta 5090, assume em cerca de um segundo.
+
+- **Quem decide segura uma trava** (*advisory lock*) numa conexão própria. Se o processo morre, a conexão cai
+  e o PostgreSQL passa a trava. Se a máquina some da rede, o banco encerra a sessão em 10 s. Não há prazo
+  medido por relógio, então hora errada não causa dois donos.
+- **Quem espera nem abre as portas.** Um balanceador acha o motor ativo só de tentar conectar.
+- **Posições não são copiadas.** Elas envelhecem em segundos e os celulares reenviam ao reconectar. Por isso
+  a primeira rodada espera 5 s: decidir com os dois primeiros a voltar daria a eles os pedidos da cidade toda.
+- **A trava poupa trabalho; quem protege os dados é o índice único.** Se por um instante dois motores acharem
+  que é sua vez, o banco recusa a segunda oferta. O que perdeu a vez para, com código de erro, e quem o
+  supervisiona o sobe de novo como reserva.
+
+### O relógio
+
+Prazos e idade das posições são diferenças de tempo. Se a hora do sistema saltar 30 s, todas as ofertas
+venceriam juntas. Por isso o motor anda com o contador da máquina, que só avança, e corrige a diferença aos
+poucos (no máximo 5%). Acima de 1 s de diferença, ele avisa no log e em `dispatch.clock.drift`.
+
+O celular pode estar com a hora errada: se enviar também `sent_at`, o motor usa só a idade da leitura, e o
+erro dele se cancela.
 
 ### Limitações conhecidas
 
-- Uma entrega nunca informada como concluída prende o entregador por 2 h; um reinício recomeça esse
-  prazo. Depois, ele volta às rodadas, mas o PostgreSQL ainda recusa novas ofertas para ele.
-- Não há cancelamento de pedido nem de atribuição.
-- Se a conexão com o banco cair no instante do aceite e o celular não repetir a chamada, o motor
-  continua tentando ofertar um pedido que já tem dono. O banco recusa todas as vezes, e reiniciar resolve.
-- O motor confia no relógio. Uma posição datada mais de 5 s no futuro, ou com mais de 30 s, é descartada.
-  Se os entregadores sumirem, veja no painel as posições `outside_validity`: é hora errada no celular ou
-  no servidor.
-- A tabela `outbox` e o arquivo de eventos só crescem: ainda não há limpeza nem rotação.
+- O entregador não consegue desistir depois de aceitar. Só a loja cancela, e aí o pedido acaba.
+- O PostgreSQL é um ponto único de falha. Com ele fora, nada novo é aceito até ele voltar.
+- As tabelas de pedidos e ofertas guardam todo o histórico e só crescem.
+- Um celular com a hora errada que não envie `sent_at` tem as posições descartadas. Elas aparecem no painel
+  como `outside_validity`.
+- O servidor de mapas é por sua conta. Os testes usam um OSRM falso; contra um de verdade, só o formato da
+  pergunta e da resposta foi conferido.
 
 ## O matching compensa?
 
@@ -247,12 +325,12 @@ e a regra de persistência, em uma página: [docs/architecture.md](docs/architec
 | `Dispatch.Domain` | Custo, guloso, húngaro, estados da oferta. Só a biblioteca base do .NET | pronto |
 | `Dispatch.Application` | Rodada, agendador, ingestão, ofertas, outbox e portas | pronto |
 | `Dispatch.Adapters.InMemory` | Índice espacial em H3; ofertas e outbox em memória | pronto |
-| `Dispatch.Adapters.Postgres` | Pedidos, ofertas, outbox e migrações | pronto |
-| `Dispatch.Adapters.TravelTime` | Matriz informada e linha reta | pronto |
+| `Dispatch.Adapters.Postgres` | Pedidos, ofertas, outbox, migrações e trava da reserva | pronto |
+| `Dispatch.Adapters.TravelTime` | Matriz informada, linha reta e OSRM com cache | pronto |
 | `Dispatch.Host` | Composição e serviços em segundo plano | pronto |
 | `Dispatch.Adapters.JsonLines` | Eventos em arquivo: escrita e leitura | pronto |
 | `Dispatch.Simulator` | Cenário do artigo, comparação, gravação e reexecução | pronto |
-| `Dispatch.Adapters.Api` | HTTP, gRPC, validação e limite de taxa | pronto |
+| `Dispatch.Adapters.Api` | HTTP, gRPC, autenticação, validação e limite de taxa | pronto |
 | `Dispatch.Adapters.Telemetry` | Métricas com OpenTelemetry | pronto |
 
 ## Observabilidade
@@ -271,6 +349,9 @@ O motor mede por OpenTelemetry e só envia se `OTEL_EXPORTER_OTLP_ENDPOINT` esti
 | `dispatch.positions` | Posições por resultado: aceitas, velhas, fora da validade |
 | `dispatch.orders.pending`, `dispatch.couriers.located`, `dispatch.positions.queued` | O que o motor tem agora |
 | `dispatch.round.failures` | Rodadas abandonadas |
+| `dispatch.travel_times` | Pares medidos por rota (`routed`) ou por linha reta (`estimated`) |
+| `dispatch.routing.failures` | Rodadas em que o OSRM falhou ou demorou demais |
+| `dispatch.clock.drift` | Quanto a hora do sistema se afastou da do motor |
 
 Um tamanho novo de rodada aloca o buffer uma vez, e o pool o guarda. Por isso a linha de bytes alocados
 tem picos no começo e depois fica em zero.
@@ -316,7 +397,10 @@ Escolhas que levam a 0 B:
 - **Segundos inteiros, não `double`.** Somas exatas, sem tolerância de comparação, e metade do
   tamanho na matriz.
 - **`ValueTask`.** Se o provedor de trajeto responde na hora, o `async` não aloca. Se ele
-  realmente espera (uma chamada de rede), essa espera aloca, fora do caminho quente.
+  realmente espera (uma chamada de rede), essa espera aloca, fora do caminho quente. Com o OSRM, só
+  a primeira pergunta sobre cada par espera: o que está no cache responde na hora, com 0 B.
+- **Cache em duas gerações.** Quando a atual enche ou envelhece, vira a anterior, e o dicionário que era
+  a anterior é esvaziado e reutilizado. O tamanho tem teto e nenhuma entrada precisa de data própria.
 
 - **Índice em arrays paralelos.** Cada entregador ocupa uma posição fixa, e os de uma mesma célula
   formam uma lista ligada de inteiros. Mover alguém não cria objetos no índice.
@@ -341,11 +425,11 @@ dotnet-gcdump collect --process-id <PID>
 
 ## Fora do escopo
 
-- Calcular rotas ou conhecer ruas: o motor só pergunta "quantos minutos de A até B?".
+- Calcular rotas: o motor só pergunta "quantos minutos de A até B?". Quem conhece as ruas é o OSRM.
 - Reproduzir o algoritmo de qualquer empresa.
 - Dados reais de pessoas.
 - Agrupar dois pedidos na mesma rota.
-- Várias instâncias compartilhando estado.
+- Várias instâncias decidindo ao mesmo tempo. A reserva só espera a vez.
 
 ## Como contribuir
 

@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
+  <PropertyGroup>
+    <!-- Where "dotnet user-jwts" keeps the key of the development tokens: outside the repository. -->
+    <UserSecretsId>dispatch-engine</UserSecretsId>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Dispatch.Integration.Tests" />
     <InternalsVisibleTo Include="Dispatch.Memory.Tests" />

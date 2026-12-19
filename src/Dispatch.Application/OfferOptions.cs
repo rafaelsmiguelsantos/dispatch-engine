@@ -17,6 +17,9 @@ public sealed record OfferOptions
     /// <summary>A courier who declines or ignores an order is not asked again about it for this long.</summary>
     public TimeSpan RefusalCooldown { get; init; } = TimeSpan.FromMinutes(2);
 
-    /// <summary>A courier whose delivery is never reported as complete comes back after this long.</summary>
+    /// <summary>
+    /// How long an accepted order has to be delivered. Past it, without news, the offer is closed as
+    /// unconfirmed and the courier comes back.
+    /// </summary>
     public TimeSpan MaxDelivery { get; init; } = TimeSpan.FromHours(2);
 }

@@ -24,9 +24,12 @@ public sealed class EngineMetrics
     private readonly Counter<long> _foodWait;
     private readonly Counter<long> _courierWait;
     private readonly Counter<long> _offers;
+    private readonly Counter<long> _travelTimes;
+    private readonly Counter<long> _routingFailures;
 
     [SuppressMessage("Reliability", "CA2000", Justification = "The factory owns the meter and disposes it.")]
-    public EngineMetrics(IMeterFactory factory, PendingOrders orders, IPositionStore positions, PositionIngestion ingestion)
+    public EngineMetrics(
+        IMeterFactory factory, PendingOrders orders, IPositionStore positions, PositionIngestion ingestion, SteadyClock? clock = null)
     {
         Meter meter = factory.Create(MeterName);
         _roundDuration = Duration("dispatch.round.duration", "The whole round, saving the offers included.");
@@ -44,6 +47,16 @@ public sealed class EngineMetrics
         _courierWait = meter.CreateCounter<long>(
             "dispatch.pairs.courier_wait", "s", "How long couriers should wait at the store, summed over the pairs.");
         _offers = meter.CreateCounter<long>("dispatch.offers", "{offer}", "Offers that reached each status.");
+
+        _travelTimes = meter.CreateCounter<long>("dispatch.travel_times", "{pair}", "Pairs measured, by where the time came from.");
+        _routingFailures = meter.CreateCounter<long>(
+            "dispatch.routing.failures", "{failure}", "Rounds in which the routing service failed or was too slow.");
+
+        if (clock is not null)
+        {
+            meter.CreateObservableGauge(
+                "dispatch.clock.drift", () => clock.Drift.TotalSeconds, "s", "How far the system clock jumped ahead of the engine's.");
+        }
 
         meter.CreateObservableGauge("dispatch.orders.pending", () => orders.Count, "{order}", "Orders nobody accepted yet.");
         meter.CreateObservableGauge(
@@ -79,6 +92,14 @@ public sealed class EngineMetrics
 
     internal void AddFailure() => _roundFailures.Add(1);
 
+    internal void AddTravelTimes(int routed, int estimated)
+    {
+        _travelTimes.Add(routed, new KeyValuePair<string, object?>("source", "routed"));
+        _travelTimes.Add(estimated, new KeyValuePair<string, object?>("source", "estimated"));
+    }
+
+    internal void AddRoutingFailure() => _routingFailures.Add(1);
+
     internal void Add(Offer offer) => _offers.Add(1, new TagList { { "status", StatusName(offer.Status) } });
 
     private static string StatusName(OfferStatus status) => status switch
@@ -88,6 +109,8 @@ public sealed class EngineMetrics
         OfferStatus.Declined => "declined",
         OfferStatus.Expired => "expired",
         OfferStatus.Completed => "completed",
+        OfferStatus.Cancelled => "cancelled",
+        OfferStatus.Unconfirmed => "unconfirmed",
         _ => "unknown",
     };
 }

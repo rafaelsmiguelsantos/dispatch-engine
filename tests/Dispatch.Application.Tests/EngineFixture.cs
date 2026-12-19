@@ -14,7 +14,7 @@ internal sealed class EngineFixture
 
     private long _sequence;
 
-    public EngineFixture(ITravelTimeProvider travelTimes, TimeSpan? maxTravel = null, EngineFixture? restartedFrom = null)
+    public EngineFixture(ITravelTimeProvider travelTimes, TimeSpan? maxTravel = null, EngineFixture? restartedFrom = null, TimeSpan warmUp = default)
     {
         Clock = restartedFrom?.Clock ?? new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 20, 0, 0, TimeSpan.Zero));
         Memory = restartedFrom?.Memory ?? new InMemoryOfferStore(new OfferStoreLimits());
@@ -31,7 +31,7 @@ internal sealed class EngineFixture
             Service,
             Listener,
             Clock,
-            new RoundOptions());
+            new RoundOptions { WarmUp = warmUp });
     }
 
     public OfferOptions Options { get; } = new();
