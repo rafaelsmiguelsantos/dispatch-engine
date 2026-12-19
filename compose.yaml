@@ -1,5 +1,22 @@
-# PostgreSQL for local use. The password is public on purpose: the port only opens on this machine.
+# Everything for local use. The passwords are public on purpose: the ports only open on this machine.
+name: dispatch-engine
+
 services:
+  engine:
+    build: .
+    environment:
+      ConnectionStrings__Dispatch: Host=postgres;Username=dispatch;Password=dispatch;Database=dispatch
+      OTEL_SERVICE_NAME: dispatch-engine
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+    ports:
+      - "127.0.0.1:5080:5080"
+      - "127.0.0.1:5081:5081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:18.7-alpine
     environment:
@@ -15,5 +32,33 @@ services:
       interval: 2s
       retries: 15
 
+  # Receives the metrics straight from the engine (OTLP), so there is no collector in between.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-otlp-receiver
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /dashboards/engine.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/dashboards:ro
+    depends_on:
+      - prometheus
+
 volumes:
   postgres-data:
+  prometheus-data:
